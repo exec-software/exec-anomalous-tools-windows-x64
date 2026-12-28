@@ -4,7 +4,9 @@ Anomalous runs two published [LTR Data command-line utilities](https://www.ltr-d
 in separate opt-in images. GetKey echoes one key and sets an exit code.
 ROT13 changes text in a writable buffer and reads again until EOF.
 Both run the publisher's original x64 instructions in a supervised
-user task. Neither image needs Windows or Wine in the guest.
+user task. Neither image needs Windows or Wine in the guest. Separate
+[compiled console clients](#windows-console-handles) test independent
+stdout and stderr lifetimes in a Ny vessel.
 
 This source package mounts at `tools/windows-x64` in the [Anomalous workspace](https://github.com/exec-software/exec-anomalous/blob/0f24885b31f04b089c41bdd30cc0e3da996faab9/docs/source-units.md).
 Run the commands below from an Anomalous checkout that pins this revision.
@@ -274,7 +276,7 @@ compare the separate file with the previous guest and Wine.
 The guest accepts one pinned release per boot. It cannot open arbitrary
 files, load DLLs or run GUI or 32-bit programs.
 
-## Original two-import console experiment
+## Windows console handles
 
 The [console client](client.c) calls `KERNEL32.dll!GetStdHandle` and
 `WriteFile`. It writes `ny saw the rite succeed` with no newline and
@@ -282,12 +284,24 @@ returns the byte count, 23. The same PE32+ file supplies the successful
 path for a Wine comparison on Linux and a user-mode test in Anomalous.
 
 The guest runs the client's compiled section inside the supervised Ny
-vessel. The build binds two imports before boot. **Anomalous cannot
+vessel. The build binds two or four imports before boot. **Anomalous cannot
 launch arbitrary Windows executables.** This experiment supplies no DLL
 loader, process environment, NT syscalls, CRT, TLS, exception handling,
 GUI or 32-bit support.
 
-### Run the two clients
+Two additional builds import `CloseHandle` and `GetLastError`.
+They use distinct stdout and stderr handles backed by the same native
+console. Each closes one handle, fetches its unchanged slot value again,
+checks a stale write and a second close, then writes through the surviving
+handle. After closing the survivor, a final write must fail too. Both
+failed writes must clear the caller's count. The first failed write and
+the repeated close must report `ERROR_INVALID_HANDLE` (6).
+
+The close flags and last-error value belong to one single-threaded task.
+Closing either handle leaves the Ny console grant intact. The two
+published utilities use separate bindings and do not import `CloseHandle`.
+
+### Run the four clients
 
 Start at the [Anomalous root](https://github.com/exec-software/exec-anomalous/blob/bf6f6efb24af3ba1030d6426e3b54ba278bbeab0/readme.md#boot-in-qemu) on x86-64
 Linux. Install Clang, LLD and LLVM tools with their `-18` command names.
@@ -305,7 +319,8 @@ The [Ny inspector](inspect.ny) checks the headers, section, directories,
 lookup table, import address table (IAT) and names. It tests rejection
 of malformed inputs in memory. Each successful line gives the section's
 file offset, its virtual size and three section-relative offsets for the
-entry point, `GetStdHandle` slot and `WriteFile` slot. The build checks
+entry point, `GetStdHandle` slot and `WriteFile` slot. The handle clients
+append the `CloseHandle` and `GetLastError` offsets. The build checks
 the layout and SHA-256 of each locally built program. A mismatch stops
 the run. Inspect the tool versions, headers and disassembly before
 considering a different compiler build.
@@ -314,6 +329,8 @@ considering a different compiler build.
 | --- | --- | --- |
 | `console` | `512 264 0 168 176` | One successful write |
 | `refusals` | `512 504 0 400 408` | Five refused requests followed by one successful write |
+| `close_stdout` | `512 504 0 384 392 368 376` | Close stdout first and write through stderr |
+| `close_stderr` | `512 504 0 384 392 368 376` | Close stderr first and write through stdout |
 
 The guest needs QEMU with TCG execution logging, the pinned Oculus
 source and the [Ny vessel's exact freestanding SDK](https://github.com/exec-software/exec-anomalous/blob/0f24885b31f04b089c41bdd30cc0e3da996faab9/tools/xtask/src/ny_vessel_artifact.rs)
@@ -329,8 +346,10 @@ The two SDKs serve different stages.
 For a separate host comparison, install Wine with x86-64 support and run
 the following command. It creates a temporary Wine prefix under the run
 directory and removes the prefix afterward. The comparison requires
-exact stdout and a process status of 23. Only the ordinary console
-client runs in Wine. The refusal cases test Anomalous-specific limits.
+a process status of 23 for the ordinary console client and both handle
+clients. The surviving stream must contain the exact message and the
+closed stream must remain empty. The `refusals` client tests
+Anomalous-specific limits and runs only in the guest.
 
 ```sh
 ./djinn run -- windows-x64-wine-reference
@@ -342,15 +361,21 @@ Each invocation prints its new directory under `build/windows-x64/`.
 The [driver](proof.sh) records tool and source identities, PE headers,
 disassembly, layout and executable hashes. A guest run retains the Ny
 ELF, its RX bytes, disk image, linked symbols, hashes, per-boot traces
-and serial logs under each client. A Wine run retains `console/stdout.bin`.
+and serial logs under each client. Wine retains `stdout.bin` under each
+tested client and `stderr.bin` under both handle clients.
 
-The [bridge](bridge.S) replaces the two IAT slots at link time. The
+The [bridge](bridge.S) replaces only the IAT slots at link time. The
 driver compares every other byte of the admitted section with the PE,
-checks both linked addresses and boots both images at 96 and 320 MiB.
+checks every linked address and boots each image at 96 and 320 MiB.
 Each `visits.txt` row gives the memory size, symbol, address and observed
-execution count. Both builds must reach the PE entry, obtain stdout and
-return from one native write. The refusal build must enter `WriteFile`
-six times. The normal Ny serial transcript alone cannot prove those visits.
+execution count. Every client must enter the PE once and return from one
+native write. The refusal build must enter `WriteFile` six times.
+
+Each handle build must enter `GetStdHandle`, `CloseHandle` and `WriteFile`
+three times each and `GetLastError` twice. Expect two completed closes and
+three invalid-handle returns. Only the survivor reaches the open-slot path
+twice, once to write and once to close. The serial transcript alone
+cannot distinguish these paths.
 
 The supervisor checks exact console bytes, the native continuation,
 denials and cleanup. Replay a retained serial log with
