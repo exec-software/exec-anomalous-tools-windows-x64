@@ -210,17 +210,21 @@ verify_planned_visits() (
     require_visits anomalous_ny_vessel_serial_peer_entry 1
     require_visits "${profile}_entry" 1
     require_visits "${profile}_get_std_handle" 2
+    local deliveries=1
     if [[ $profile == rot13 ]]; then
-        require_visits rot13_read_file 2
-        require_visits rot13_sleep 1
+        # Count one read per 16-byte delivery, plus the final read at EOF.
+        deliveries=$(( ($2 + 15) / 16 ))
+        require_visits rot13_read_file "$((deliveries + 1))"
+        require_visits rot13_sleep "$deliveries"
         require_visits rot13_eof 1
     else
         require_visits getkey_read_file 1
         require_visits getkey_set_console_mode 1
     fi
-    for name in read_returned write_file write_returned exit_process; do
-        require_visits "${profile}_$name" 1
+    for name in read_returned write_file write_returned; do
+        require_visits "${profile}_$name" "$deliveries"
     done
+    require_visits "${profile}_exit_process" 1
 )
 
 # Repeat the boot with the same disk. Framing cases change the header,

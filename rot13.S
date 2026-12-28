@@ -1,4 +1,4 @@
-# The pinned x64 filter receives one bounded chunk and then EOF. Its
+# The pinned x64 filter receives one or two chunks and then EOF. Its
 # instructions do the transformation in their own zero-filled .data.
 .section .text.ny_vessel_rite,"ax",@progbits
 .p2align 4
@@ -77,12 +77,17 @@ rot13_write_file:
     movabsq $rot13_stdin, %rax
     cmpq %rax, %rcx
     jne .Lio_failed
-    cmpb $-1, rot13_pending(%rip)
-    je rot13_eof
     cmpb $0, rot13_pending(%rip)
     jne .Lio_failed
-    cmpl $rot13_capacity, %r8d
-    jne .Lio_failed
+    # In this peer the mode cell holds the number of deliveries. A full
+    # 16-byte read can be the last, so the byte count cannot signal EOF.
+    movzbl rot13_completed(%rip), %eax
+    cmpq anomalous_ny_vessel_mode(%rip), %rax
+    je rot13_eof
+    # The utility requests 8192 bytes initially and the previous count
+    # on retry. A second delivery only follows a full first one.
+    cmpl $rot13_limit, %r8d
+    jb .Lio_failed
     # The native stubs preserve the other Win64 nonvolatile registers.
     # Three pushes align each System V call site.
     pushq %rdi
@@ -147,14 +152,15 @@ rot13_write_returned:
     popq %rdi
     cmpq %rcx, %rax
     jne .Lio_failed
-    movb $-1, rot13_pending(%rip)
+    movb $0, rot13_pending(%rip)
+    incb rot13_completed(%rip)
 .Lcount:
     movq 8(%rsp), %r9
     movl %ecx, (%r9)
     movl $1, %eax
     retq
 rot13_eof:
-    # The validated output count is already zero. No second native read.
+    # The validated output count is already zero. No further native read.
     movl $1, %eax
     retq
 
@@ -165,7 +171,8 @@ rot13_exit_process:
     jmp .Lvessel_exit
 
 .section .bss.ny_vessel_state,"aw",@nobits
-# Zero before input, byte count while waiting for output, -1 at EOF.
+# Match each read to exactly one successful write before reading again.
+rot13_completed: .zero 1
 rot13_pending: .zero 1
 rot13_output: .zero rot13_limit + 1
 

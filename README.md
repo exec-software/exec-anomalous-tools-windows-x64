@@ -23,15 +23,20 @@ Both paths verify the file digest. A hosted NIL SDK is optional for this profile
 ```sh
 ./setup.sh
 ./djinn run -- windows-x64-rot13 'Hello, Ny!'
+./djinn run -- windows-x64-rot13 'Hello from the second delivery!'
 ```
 
-Expect `ROT13 (tcg 96M) printed Uryyb, Al! and exited 0`. The default is
-`Hello, Ny!`. Quote a single string of 1–16 printable ASCII characters.
+The default `Hello, Ny!` produces `Uryyb, Al!`. The second example
+produces `Uryyb sebz gur frpbaq qryvirel!`. Both exit with status 0.
+Quote a single string of 1–32 printable ASCII characters.
 The driver sends the length and text after the guest accepts the PE.
 The [Ny planner](plan/rot13.ny) checks four sections and resolves five
 imports. The guest verifies 524 prepared bytes and 8,192 zeroed bytes.
-The application receives a short read, modifies the data, writes the
-counted result, receives a successful zero-byte read and exits.
+The guest checks the complete input before starting the utility. Up to
+16 bytes arrive in the first read. The utility changes those bytes and
+writes the result. For longer inputs, it reads the remaining 1–16 bytes
+into the same buffer and writes again. The next read returns zero bytes
+and the process exits. The input is fixed at launch.
 
 Build a disk without the publisher file and reuse it with an external
 copy. Set `image` to the printed ROT13 image directory. Launch uses
@@ -51,25 +56,29 @@ exe=/absolute/path/to/rot13.exe
 ./djinn run -- windows-x64-rot13-wine
 ```
 
-Both commands use ten samples covering every printable ASCII byte.
+Both commands use 13 samples covering every printable ASCII byte and
+lengths 1, 16, 17, 31 and 32. The 31-byte sample ends in a space.
 The guest test traces every launch at 96 or 320 MiB. It also repeats
 the seven file refusal cases below, swapping WriteFile and Sleep for
 the import-order test, then checks oversized, nonprintable and truncated
-input after file acceptance. All refusals must precede application entry.
+input after file acceptance. The last two cases contain a valid first
+chunk. All refusals must precede application entry.
 The optional Wine command runs only on the host.
 
 In the printed evidence directory, `stdout-*.bin` holds bytes decoded
-from the verified guest output. The 51 serial records include the
-observed input and output in lowercase hexadecimal. To check the
-second smoke sample from the repository root, use the following command.
+from the verified guest output. Each `kernel.ny_vessel.peer.committed`
+record carries one input and output pair in lowercase hexadecimal.
+Expect 51 records for one write and 52 for two. To check the second
+smoke sample from the Anomalous root, run this command.
 
 ```sh
 cargo xtask verify-ny-filter-peer-transcript /absolute/path/to/serial-tcg-320M-48656c6c6f2c204e7921.log 'Hello, Ny!' 'Uryyb, Al!'
 ```
 
 [The original filter decision](https://github.com/exec-software/exec-anomalous/blob/b8b46642ecf5033b035f9fffcc633a88ac5d7e9f/docs/adr/0265-run-a-windows-text-filter.md) describes
-the single-chunk limit, the `Sleep(0)` behavior and the separate disk
-for each reviewed application.
+the `Sleep(0)` behavior and the separate disk for each reviewed program.
+The second delivery requires a matching guest image and host verifier.
+Rebuild older images before using more than 16 bytes.
 
 ## Run GetKey
 

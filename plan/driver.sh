@@ -94,9 +94,10 @@ boot_peer() (
             sent=1
         elif [[ $sent == 1 && ${line%$'\r'} == "$accepted" ]]; then
             case $refusal in
-                ny_vessel_peer_input_length) printf '\x11' >&"$in" ;;
-                ny_vessel_peer_input_not_printable) printf '\x01\n' >&"$in" ;;
-                ny_vessel_peer_input_failed) printf '\x02A' >&"$in" ;;
+                ny_vessel_peer_input_length) printf '\x21' >&"$in" ;;
+                # A valid first chunk cannot admit a malformed second one.
+                ny_vessel_peer_input_not_printable) printf '\x11ABCDEFGHIJKLMNOP\n' >&"$in" ;;
+                ny_vessel_peer_input_failed) printf '\x11ABCDEFGHIJKLMNOP' >&"$in" ;;
                 '')
                     if [[ $profile == rot13 ]]; then
                         printf '%b' "\\$(printf '%03o' "${#key}")" >&"$in"
@@ -132,14 +133,15 @@ boot_peer() (
     (cd "$source_root" && "${xtask[@]}" "$verifier" "$run/$serial" "$input" "$expected")
     grep -Fq "\"image_bytes\":$(stat -c %s vessel_rx.bin)," "$serial"
     if [[ $accel == tcg ]]; then
-        verify_planned_visits
+        verify_planned_visits "$refusal" "${#key}"
     fi
     # Display the verified guest values, independently of the test inputs.
     local echo_byte actual_exit echo_char output_hex output
     actual_exit=$(sed -n '/"run":"peering"/s/.*"code":\([0-9]*\).*/\1/p' "$serial")
     if [[ $profile == rot13 ]]; then
-        output_hex=$(sed -n '/"event":"kernel.ny_vessel.peer.committed"/s/.*"output_hex":"\([0-9a-f]*\)".*/\1/p' "$serial")
-        [[ $output_hex =~ ^([0-9a-f]{2}){1,16}$ && $actual_exit == 0 ]]
+        # The verifier checked each write separately. Reassemble stdout in commit order.
+        output_hex=$(sed -n '/"event":"kernel.ny_vessel.peer.committed"/s/.*"output_hex":"\([0-9a-f]*\)".*/\1/p' "$serial" | tr -d '\n')
+        [[ $output_hex =~ ^([0-9a-f]{2}){1,32}$ && $actual_exit == 0 ]]
         printf -v output '%b' "$(printf '%s' "$output_hex" | sed 's/../\\x&/g')"
         [[ $output == "$expected" ]]
         printf '%s' "$output" >"stdout-$visit_label.bin"

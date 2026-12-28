@@ -14,8 +14,8 @@ case $mode in
     *) echo 'usage: rot13.sh image|smoke|wine|run [TEXT] | launch IMAGE_DIR EXE [TEXT]' >&2; exit 2 ;;
 esac
 text=${2-Hello, Ny!}
-if [[ ! $text =~ ^[[:print:]]{1,16}$ ]]; then
-    echo 'Expected 1 to 16 printable ASCII bytes.' >&2
+if [[ ! $text =~ ^[[:print:]]{1,32}$ ]]; then
+    echo 'Expected 1 to 32 printable ASCII bytes.' >&2
     exit 2
 fi
 root=$(cd "$(dirname "$0")/../.." && pwd -P)
@@ -58,9 +58,11 @@ if [[ $mode == run || $mode == launch ]]; then
     exit 0
 fi
 
-# Exercise both count boundaries, then cover every printable ASCII byte
-# with six more chunks. Use the identical inputs for the Wine reference.
-samples=(A 'Hello, Ny!' 'Az-Mn 09!!' '0123456789ABCDef')
+# Cover both sides of the delivery boundary and the full frame. Include
+# a short second write and trailing whitespace to catch stale buffer bytes.
+# Run the same samples under Wine, including every printable ASCII byte.
+samples=(A 'Hello, Ny!' 'Az-Mn 09!!' '0123456789ABCDef'
+         '0123456789ABCDefZ' 'abcdefghijklmnoPQRSTUVWXYZ1234 ' '0123456789ABCDefZYXWVUTSRQPONMLK')
 for ((base=32; base<=126; base+=16)); do
     chunk=''
     for ((i=base; i<base+16 && i<=126; i++)); do
