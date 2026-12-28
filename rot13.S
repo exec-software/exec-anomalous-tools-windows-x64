@@ -84,10 +84,9 @@ rot13_write_file:
     movzbl rot13_completed(%rip), %eax
     cmpq anomalous_ny_vessel_mode(%rip), %rax
     je rot13_eof
-    # The utility requests 8192 bytes initially and the previous count
-    # on retry. A second delivery only follows a full first one.
-    cmpl $rot13_limit, %r8d
-    jb .Lio_failed
+    # Retries request the previous write count, which may be short.
+    # Save the DWORD capacity in the caller's Win64 home area.
+    movl %r8d, 16(%rsp)
     # The native stubs preserve the other Win64 nonvolatile registers.
     # Three pushes align each System V call site.
     pushq %rdi
@@ -103,11 +102,19 @@ rot13_read_returned:
     leaq -1(%r8), %rax
     cmpq $(rot13_limit - 1), %rax
     ja .Lio_failed
+    # The checked delivery length minus one must be below capacity.
+    cmpl 16(%rsp), %eax
+    jae .Lio_failed
     xorl %eax, %eax
     jmp .Lcopy
 
 .Lio_failed:
     xorl %eax, %eax
+    retq
+
+rot13_eof:
+    # The validated output count is already zero. No further native read.
+    movl $1, %eax
     retq
 
 .Lwrite:
@@ -157,10 +164,6 @@ rot13_write_returned:
 .Lcount:
     movq 8(%rsp), %r9
     movl %ecx, (%r9)
-    movl $1, %eax
-    retq
-rot13_eof:
-    # The validated output count is already zero. No further native read.
     movl $1, %eax
     retq
 

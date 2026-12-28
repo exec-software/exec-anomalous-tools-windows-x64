@@ -32,7 +32,7 @@ Quote a single string of 1–32 printable ASCII characters.
 The driver sends the length and text after the guest accepts the PE.
 The [Ny planner](plan/rot13.ny) checks four sections and resolves five
 imports. The guest verifies 524 prepared bytes and 8,192 zeroed bytes.
-The guest checks the complete input before starting the utility. Up to
+In this mode the guest checks all input before starting the utility. Up to
 16 bytes arrive in the first read. The utility changes those bytes and
 writes the result. For longer inputs, it reads the remaining 1–16 bytes
 into the same buffer and writes again. The next read returns zero bytes
@@ -47,6 +47,40 @@ the assembled workspace, host verifier and QEMU. It needs no SDK.
 image=/absolute/path/to/rot13-image-directory
 exe=/absolute/path/to/rot13.exe
 ./djinn run -- windows-x64-rot13-launch "$image" "$exe" 'Hello, Ny!'
+```
+
+### Send a second line after the first write
+
+Use the live command to choose the next input while the Windows utility
+is running. Start with 1–16 printable ASCII characters.
+
+```sh
+./djinn run -- windows-x64-rot13-live 'Hello, '
+```
+
+Wait for `ROT13 first write: Uryyb, `, then type `Ny!` and press Enter.
+The combined output is `Uryyb, Al!` and the process exits with status 0.
+The space at the end of the first argument belongs to the text. The two
+writes are joined without a newline. To reuse a disk built with this
+version, run the following command.
+
+```sh
+./djinn run -- windows-x64-rot13-live-launch "$image" "$exe" 'Hello, '
+```
+
+The second line can contain up to as many bytes as the first. ROT13 uses
+its preceding write count as the size of the next read. Press Enter on
+an empty line or close stdin to finish after one write. You have 30 seconds
+to respond. The driver closes input and reports an error on timeout,
+oversized input or a nonprintable byte. It never truncates a line to fit.
+The guest permits one follow-up and preserves the first write if the
+second frame fails validation.
+
+To check a saved live transcript, supply the two input strings separately
+and the combined output. Use `''` for an empty second string.
+
+```sh
+cargo xtask verify-ny-live-filter-peer-transcript LOG 'Hello, ' 'Ny!' 'Uryyb, Al!'
 ```
 
 ### Check the filter
@@ -65,10 +99,18 @@ input after file acceptance. The last two cases contain a valid first
 chunk. All refusals must precede application entry.
 The optional Wine command runs only on the host.
 
+`./djinn run -- windows-x64-rot13-live-smoke` boots four live examples
+including early EOF and a 16 + 16 byte pair. Three additional boots check
+oversized, nonprintable and truncated responses. Each must leave exactly
+one committed write and release both tasks before reporting the refusal.
+The live protocol adds one `kernel.ny_vessel.peer.waiting` event between
+the speaking task's entry and its deferred output records.
+
 In the printed evidence directory, `stdout-*.bin` holds bytes decoded
 from the verified guest output. Each `kernel.ny_vessel.peer.committed`
 record carries one input and output pair in lowercase hexadecimal.
-Expect 51 records for one write and 52 for two. To check the second
+Buffered runs have 51 records for one write and 52 for two. Live runs
+have 52 or 53 respectively. To check the second
 smoke sample from the Anomalous root, run this command.
 
 ```sh
@@ -77,8 +119,8 @@ cargo xtask verify-ny-filter-peer-transcript /absolute/path/to/serial-tcg-320M-4
 
 [The original filter decision](https://github.com/exec-software/exec-anomalous/blob/b8b46642ecf5033b035f9fffcc633a88ac5d7e9f/docs/adr/0265-run-a-windows-text-filter.md) describes
 the `Sleep(0)` behavior and the separate disk for each reviewed program.
-The second delivery requires a matching guest image and host verifier.
-Rebuild older images before using more than 16 bytes.
+Live input requires a matching guest image and host verifier.
+Rebuild older images before using the live commands.
 
 ## Run GetKey
 

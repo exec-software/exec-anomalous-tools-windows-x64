@@ -15,7 +15,7 @@ seal_image() {
 }
 
 prepare_disk() {
-    if [[ $mode == launch ]]; then
+    if [[ $mode == launch || $mode == live-launch ]]; then
         # Copy exactly the known data files into the new run. Never execute a
         # host program from the supplied directory or interpret its manifest.
         mkdir plan
@@ -50,14 +50,102 @@ send_image() {
     if [[ $1 == ny_plan_trailer_invalid ]]; then printf 'END2'; else printf 'END1'; fi
 }
 
+# Independent host expectation. Only input bytes are sent to the guest.
+expected_output() {
+    printf '%s' "$1" | tr 'A-Za-z' 'N-ZA-Mn-za-m'
+}
+
+hex_text() {
+    printf '%s' "$1" | od -An -v -tx1 | tr -d '[:space:]'
+}
+
+# Keep terminal line editing, including Backspace and Ctrl-D. For pipes,
+# read with a NUL delimiter so binary bytes cannot disappear silently.
+# All bytes share one deadline. An empty line or EOF closes the input.
+read_live_line() {
+    local capacity=$1 deadline=$((SECONDS + 30)) byte remaining status
+    printf 'Next input (up to %d printable ASCII bytes, Enter for EOF): ' "$capacity" >&2
+    second=''
+    if [[ -t 0 ]]; then
+        status=0
+        IFS= read -r -t 30 second || status=$?
+        if (( status > 1 )); then
+            echo 'Timed out waiting for the second input.' >&2
+            return 2
+        fi
+        if [[ $second == *[![:print:]]* || ${#second} -gt $capacity ]]; then
+            echo "Expected at most $capacity printable ASCII bytes." >&2
+            return 2
+        fi
+        return 0
+    fi
+    while :; do
+        remaining=$((deadline - SECONDS))
+        status=0
+        if (( remaining > 0 )); then
+            IFS= read -r -d '' -n 1 -t "$remaining" byte || status=$?
+        fi
+        if (( remaining <= 0 || status > 1 )); then
+            echo 'Timed out waiting for the second input.' >&2
+            return 2
+        fi
+        if (( status == 1 )) || [[ $byte == $'\n' ]]; then return 0; fi
+        if [[ $byte != [[:print:]] || ${#second} -ge $capacity ]]; then
+            echo "Expected at most $capacity printable ASCII bytes." >&2
+            return 2
+        fi
+        second+=$byte
+    done
+}
+
+# The verified first write is already visible. Only then may the host
+# prompt for a second line. Return an empty frame on local input errors
+# so the guest can still perform its normal EOF and release sequence.
+continue_filter() {
+    local message=$1 capacity=${#key} prefix hex preview
+    prefix='{"schema":1,"event":"kernel.ny_vessel.peer.waiting","level":"info","sequence":2,"delivery_sequence":1,"capacity":'"$capacity"',"output_hex":"'
+    if [[ $sent != 2 || $message != "$prefix$(hex_text "$expected")"'"}' ]]; then
+        echo 'Unexpected ROT13 wait record' >&2
+        exit 1
+    fi
+    hex=${message#"$prefix"}
+    printf -v preview '%b' "$(printf '%s' "${hex:0:capacity*2}" | sed 's/../\\x&/g')"
+    printf 'ROT13 first write: %s\n' "$preview"
+    case $refusal in
+        ny_vessel_peer_input_length) printf '\x03' >&"$in" ;;
+        ny_vessel_peer_input_not_printable) printf '\x01\n' >&"$in" ;;
+        ny_vessel_peer_input_failed) printf '\x02A' >&"$in" ;;
+        '')
+            if ! read_live_line "$capacity"; then
+                input_error=1
+                second=''
+            fi
+            printf '%b%s' "\\$(printf '%03o' "${#second}")" "$second" >&"$in"
+            if [[ -n $second ]]; then
+                deliveries=2
+                expected+=$(expected_output "$second")
+            fi ;;
+        *) echo "Unexpected live refusal $refusal" >&2; exit 1 ;;
+    esac
+}
+
 boot_peer() (
     local key=$1 expected=$2 memory=$3 accel=$4 input rc=0 sent=0
+    local live=0 second= input_error=0 deliveries=1
     local label reference=65 verifier=verify-ny-sectioned-peer-transcript
     if [[ $profile == rot13 ]]; then
         verifier=verify-ny-filter-peer-transcript
         input=$key
-        label=$(printf '%s' "$key" | od -An -v -tx1 | tr -d '[:space:]')
+        label=$(hex_text "$key")
         reference=41
+        case ${mode:-} in
+            live|live-launch|live-smoke)
+                live=1
+                label=live-$label
+                reference=live-4142
+                verifier=verify-ny-live-filter-peer-transcript ;;
+            *) deliveries=$(( (${#key} + 15) / 16 )) ;;
+        esac
     else
         input=$(printf '%d' "'$key")
         label=$input
@@ -80,12 +168,13 @@ boot_peer() (
     # Allow slow TCG hosts to finish a traced boot. This wall-clock
     # deadline is independent of the guest's bounded UART poll budget.
     coproc guest {
-        timeout 120 qemu-system-x86_64 -machine q35 -accel "$accel" -m "$memory" \
+        exec timeout 120 qemu-system-x86_64 -machine q35 -accel "$accel" -m "$memory" \
             -drive "format=raw,file=$image,snapshot=on" \
             -nic none -no-reboot -display none -monitor none -serial stdio \
             -device isa-debug-exit,iobase=0xf4,iosize=0x04 "${options[@]}"
     }
     local pid=$guest_PID
+    if (( live )); then trap 'kill "$pid" 2>/dev/null || :; wait "$pid" 2>/dev/null || :' EXIT; fi
     exec {out}<&"${guest[0]}" {in}>&"${guest[1]}"
     while IFS= read -r line <&"$out"; do
         printf '%s\n' "$line" >>"$serial"
@@ -93,6 +182,11 @@ boot_peer() (
             send_image "$refusal" "$application" >&"$in"
             sent=1
         elif [[ $sent == 1 && ${line%$'\r'} == "$accepted" ]]; then
+            if (( live )); then
+                printf '%b%s' "\\$(printf '%03o' "$((128 + ${#key}))")" "$key" >&"$in"
+                sent=2
+                continue
+            fi
             case $refusal in
                 ny_vessel_peer_input_length) printf '\x21' >&"$in" ;;
                 # A valid first chunk cannot admit a malformed second one.
@@ -106,34 +200,53 @@ boot_peer() (
                 *) echo "Unexpected admission for $refusal" >&2; exit 1 ;;
             esac
             sent=2
+        elif [[ $live == 1 && $line == *'kernel.ny_vessel.peer.waiting'* ]]; then
+            continue_filter "${line%$'\r'}"
+            sent=3
         fi
     done
     wait "$pid" || rc=$?
+    if (( live )); then trap - EXIT; fi
     if [[ -n $refusal ]]; then
-        # File refusals end after readiness. Text refusals follow a valid
-        # application and the exact acceptance record, before peer entry.
-        local stop=ready deliveries=1
-        if [[ $refusal == ny_vessel_peer_input_* ]]; then
+        # An invalid continuation must preserve the first write and
+        # complete teardown. Earlier refusals must prevent peer entry.
+        local stop=ready frames=1
+        if (( live )); then
+            stop=released
+            frames=3
+        elif [[ $refusal == ny_vessel_peer_input_* ]]; then
             stop=image.accepted
-            deliveries=2
+            frames=2
         fi
-        [[ $rc == 35 && $sent == "$deliveries" ]] || { echo "Expected a guest refusal for $refusal" >&2; exit 1; }
+        [[ $rc == 35 && $sent == "$frames" ]] || { echo "Expected a guest refusal for $refusal" >&2; exit 1; }
         {
             sed '/"event":"kernel.ny_vessel.'"$stop"'"/q' "serial-tcg-96M-$reference.log"
             printf '{"schema":1,"event":"kernel.ny_vessel.failed","level":"fatal","reason":"%s"}\r\n' "$refusal"
         } | cmp - "$serial"
-        verify_planned_visits "$refusal"
-        echo "Guest refused $refusal before peer entry" | tee -a plan/refusals.txt
+        if (( live )); then
+            verify_planned_visits '' 1
+            echo "Guest refused $refusal after one write and release" | tee -a plan/refusals.txt
+        else
+            verify_planned_visits "$refusal"
+            echo "Guest refused $refusal before peer entry" | tee -a plan/refusals.txt
+        fi
         exit 0
     fi
-    if [[ $rc != 33 || $sent != 2 ]]; then
+    if (( rc != 33 || sent != 2 + live )); then
         echo "QEMU failed for $visit_label with status $rc. See $run/$serial" >&2
         exit 1
     fi
-    (cd "$source_root" && "${xtask[@]}" "$verifier" "$run/$serial" "$input" "$expected")
+    local inputs=("$input")
+    if (( live )); then inputs+=("$second"); fi
+    (cd "$source_root" && "${xtask[@]}" "$verifier" "$run/$serial" "${inputs[@]}" "$expected")
     grep -Fq "\"image_bytes\":$(stat -c %s vessel_rx.bin)," "$serial"
     if [[ $accel == tcg ]]; then
-        verify_planned_visits "$refusal" "${#key}"
+        if (( live )); then
+            # Keep the trace counts in visits.txt without mixing them into the dialogue.
+            verify_planned_visits "$refusal" "$deliveries" >/dev/null
+        else
+            verify_planned_visits "$refusal" "$deliveries"
+        fi
     fi
     # Display the verified guest values, independently of the test inputs.
     local echo_byte actual_exit echo_char output_hex output
@@ -145,6 +258,7 @@ boot_peer() (
         printf -v output '%b' "$(printf '%s' "$output_hex" | sed 's/../\\x&/g')"
         [[ $output == "$expected" ]]
         printf '%s' "$output" >"stdout-$visit_label.bin"
+        if (( input_error )); then exit 2; fi
         printf 'ROT13 (%s %s) printed %s and exited %d\n' "$accel" "$memory" "$output" "$actual_exit" | tee -a results.txt
         exit 0
     fi

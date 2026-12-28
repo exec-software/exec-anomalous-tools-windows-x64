@@ -210,10 +210,9 @@ verify_planned_visits() (
     require_visits anomalous_ny_vessel_serial_peer_entry 1
     require_visits "${profile}_entry" 1
     require_visits "${profile}_get_std_handle" 2
-    local deliveries=1
+    # Live input may have two deliveries even when both fit in 16 bytes.
+    local deliveries=$2
     if [[ $profile == rot13 ]]; then
-        # Count one read per 16-byte delivery, plus the final read at EOF.
-        deliveries=$(( ($2 + 15) / 16 ))
         require_visits rot13_read_file "$((deliveries + 1))"
         require_visits rot13_sleep "$deliveries"
         require_visits rot13_eof 1
