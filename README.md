@@ -1,23 +1,88 @@
 # Windows x64 on Anomalous
 
-The opt-in guest runs [LTR Data's GetKey](https://www.ltr-data.se/opencode.html/#CmdUtils),
-a Windows console utility for batch files. It echoes one key and exits
-with a value the caller can use. Anomalous executes the publisher's
-original x64 instructions in a supervised user task. No Windows installation
-or Wine runtime is needed in the guest.
+Anomalous runs two published [LTR Data command-line utilities](https://www.ltr-data.se/opencode.html/#CmdUtils)
+in separate opt-in images. GetKey echoes one key and sets an exit code.
+ROT13 changes text in a writable buffer and reads again until EOF.
+Both run the publisher's original x64 instructions in a supervised
+user task. Neither image needs Windows or Wine in the guest.
+
+This source package mounts at `tools/windows-x64` in the [Anomalous workspace](https://github.com/exec-software/exec-anomalous/blob/0f24885b31f04b089c41bdd30cc0e3da996faab9/docs/source-units.md).
+Run the commands below from an Anomalous checkout that pins this revision.
+See [package instructions](package.md) for the standalone project.
+
+## Run ROT13
+
+On x86-64 Linux, assemble the public workspace and install
+the [freestanding Ny vessel SDK](https://github.com/exec-software/exec-anomalous/blob/b8b46642ecf5033b035f9fffcc633a88ac5d7e9f/docs/optional-runtime.md#uniscreen-guest).
+The build uses Rust, GNU binutils and QEMU with TCG logging. The driver
+accepts `ANOMALOUS_ROT13_EXE` pointing to the [reviewed release](https://github.com/exec-software/exec-anomalous/blob/b8b46642ecf5033b035f9fffcc633a88ac5d7e9f/notebook/Development/2026-12-28%20Windows%20x64%20text%20filter.md).
+Otherwise it uses curl and unzip to extract only `rot13.exe` from the
+[publisher's x64 archive](https://static.ltr-data.se/files/win64/exefiles.zip).
+Both paths verify the file digest. A hosted NIL SDK is optional for this profile.
+
+```sh
+./setup.sh
+./djinn run -- windows-x64-rot13 'Hello, Ny!'
+```
+
+Expect `ROT13 (tcg 96M) printed Uryyb, Al! and exited 0`. The default is
+`Hello, Ny!`. Quote a single string of 1–16 printable ASCII characters.
+The driver sends the length and text after the guest accepts the PE.
+The [Ny planner](plan/rot13.ny) checks four sections and resolves five
+imports. The guest verifies 524 prepared bytes and 8,192 zeroed bytes.
+The application receives a short read, modifies the data, writes the
+counted result, receives a successful zero-byte read and exits.
+
+Build a disk without the publisher file and reuse it with an external
+copy. Set `image` to the printed ROT13 image directory. Launch uses
+the assembled workspace, host verifier and QEMU. It needs no SDK.
+
+```sh
+./djinn run -- windows-x64-rot13-image
+image=/absolute/path/to/rot13-image-directory
+exe=/absolute/path/to/rot13.exe
+./djinn run -- windows-x64-rot13-launch "$image" "$exe" 'Hello, Ny!'
+```
+
+### Check the filter
+
+```sh
+./djinn run -- windows-x64-rot13-smoke
+./djinn run -- windows-x64-rot13-wine
+```
+
+Both commands use ten samples covering every printable ASCII byte.
+The guest test traces every launch at 96 or 320 MiB. It also repeats
+the seven file refusal cases below, swapping WriteFile and Sleep for
+the import-order test, then checks oversized, nonprintable and truncated
+input after file acceptance. All refusals must precede application entry.
+The optional Wine command runs only on the host.
+
+In the printed evidence directory, `stdout-*.bin` holds bytes decoded
+from the verified guest output. The 51 serial records include the
+observed input and output in lowercase hexadecimal. To check the
+second smoke sample from the repository root, use the following command.
+
+```sh
+cargo xtask verify-ny-filter-peer-transcript /absolute/path/to/serial-tcg-320M-48656c6c6f2c204e7921.log 'Hello, Ny!' 'Uryyb, Al!'
+```
+
+[The original filter decision](https://github.com/exec-software/exec-anomalous/blob/b8b46642ecf5033b035f9fffcc633a88ac5d7e9f/docs/adr/0265-run-a-windows-text-filter.md) describes
+the single-chunk limit, the `Sleep(0)` behavior and the separate disk
+for each reviewed application.
 
 ## Run GetKey
 
 Start at the [repository root](https://github.com/exec-software/exec-anomalous/blob/bf6f6efb24af3ba1030d6426e3b54ba278bbeab0/readme.md#boot-in-qemu) on x86-64 Linux.
 Use the [hosted NIL SDK](https://github.com/exec-software/exec-anomalous/blob/bf6f6efb24af3ba1030d6426e3b54ba278bbeab0/docs/optional-runtime.md#choose-an-installed-sdk)
 with checked binary readers for the PE inspector. Guest builds also need
-the Ny vessel's [pinned freestanding SDK](https://github.com/exec-software/exec-anomalous/blob/bf6f6efb24af3ba1030d6426e3b54ba278bbeab0/tools/xtask/src/ny_vessel_artifact.rs)
+the Ny vessel's [pinned freestanding SDK](https://github.com/exec-software/exec-anomalous/blob/0f24885b31f04b089c41bdd30cc0e3da996faab9/tools/xtask/src/ny_vessel_artifact.rs)
 in `runtime/`, the pinned Oculus source and QEMU with TCG logging.
 The default download uses curl and unzip.
 
 ```sh
 export NY_RUNTIME_DIR=/absolute/path/to/hosted/sdk
-python3 -I -B tools/source_units.py init oculus
+./setup.sh
 ./djinn run -- windows-x64-getkey A
 ```
 
@@ -105,14 +170,14 @@ echo, the peer's exit, Ny's continuation and resource recovery. Replay
 the log for `A` with the expected decimal input and exit values.
 
 ```sh
-cargo xtask verify-ny-streamed-peer-transcript /absolute/path/to/serial-tcg-96M-65.log 65 97
+cargo xtask verify-ny-sectioned-peer-transcript /absolute/path/to/serial-tcg-96M-65.log 65 97
 ```
 
 ## How the guest loads the file
 
 The disk contains the [Ny planner](plan/getkey.ny), a digest, a placement
 policy and a native template with empty code and import ranges. Look for
-these events in a successful 50-record serial log.
+these events in a successful 51-record serial log.
 
 1. `kernel.ny_vessel.ready` tells the driver to send the complete 9,864-byte
    file over COM1. The kernel checks the header, length and trailer.
@@ -124,9 +189,16 @@ these events in a successful 50-record serial log.
 3. `kernel.ny_vessel.image.prepared` accounts for 384 copied bytes and
    five bindings. The peer has its own checked image. The planner and
    original receive buffer have both been released.
+   `kernel.ny_vessel.image.sections` confirms a read-only executable code
+   page and a read-only, non-executable import page in the peer's page tables.
 4. The original instructions call the [five user-mode bindings](getkey.S).
    `kernel.ny_vessel.peer.committed` records the input and echo. The next
    record gives the process exit code for the `peering` run.
+
+GetKey's one-byte console calls use separate byte and DWORD locations in
+the caller's live stack. A write may also read from the initialized data
+after the five bound import addresses. [ADR 0264](https://github.com/exec-software/exec-anomalous/blob/b8b46642ecf5033b035f9fffcc633a88ac5d7e9f/docs/adr/0264-separate-windows-code-and-imports.md)
+describes the range checks and the runtime placement on the code page.
 
 The two user tasks reuse virtual addresses. Check `plan/visits.txt` for
 the planner and `visits.txt` for application visits after its submission.
@@ -193,13 +265,13 @@ considering a different compiler build.
 | `refusals` | `512 504 0 400 408` | Five refused requests followed by one successful write |
 
 The guest needs QEMU with TCG execution logging, the pinned Oculus
-source and the [Ny vessel's exact freestanding SDK](https://github.com/exec-software/exec-anomalous/blob/bf6f6efb24af3ba1030d6426e3b54ba278bbeab0/tools/xtask/src/ny_vessel_artifact.rs)
+source and the [Ny vessel's exact freestanding SDK](https://github.com/exec-software/exec-anomalous/blob/0f24885b31f04b089c41bdd30cc0e3da996faab9/tools/xtask/src/ny_vessel_artifact.rs)
 in `runtime/` at the repository root. Its manifest hash starts with
-`7292b787e330`. Keep `NY_RUNTIME_DIR` pointed at the hosted SDK.
+`5ce04b9c771b`. Keep `NY_RUNTIME_DIR` pointed at the hosted SDK.
 The two SDKs serve different stages.
 
 ```sh
-python3 -I -B tools/source_units.py init oculus
+./setup.sh
 ./djinn run -- windows-x64-guest-smoke
 ```
 
