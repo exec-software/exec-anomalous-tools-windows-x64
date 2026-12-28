@@ -1,0 +1,37 @@
+nildata 1
+object
+  schema is "djinn.project.v1"
+  name is "anomalous-tools-windows-x64"
+  version is "v1-rc.1"
+  build is an object
+    driver is "project-unit"
+    licenseFile is "license"
+    versionFile is "version"
+    packageFiles is an array
+      item is "README.md"
+      item is "bridge.S"
+      item is "client.c"
+      item is "getkey.S"
+      item is "getkey.ny"
+      item is "getkey.sh"
+      item is "inspect.ny"
+      item is "kernel32.def"
+      item is "package.md"
+      item is "plan"
+      item is "proof.sh"
+      item is "vessel.sh"
+    end array
+    command is an array
+      item is "../../djinn"
+      item is "run"
+      item is "--"
+      item is "windows-x64-inspect"
+    end array
+    test is an array
+      item is "../../djinn"
+      item is "run"
+      item is "--"
+      item is "windows-x64-guest-smoke"
+    end array
+  end object
+end object

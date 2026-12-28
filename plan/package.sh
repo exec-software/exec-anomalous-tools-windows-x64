@@ -2,7 +2,7 @@
 # or modifies lives under its private run directory.
 prepare_planned_peer() (
     cd "$root"
-    local vessel=vessels/anomalous-ny-vessel carrier=$source_root/build/ny-plan
+    local vessel=vessels/ny-vessel carrier=$source_root/build/ny-plan
     mkdir -p "$carrier"
     sha256sum "$src/plan"/{build.sh,entry.S,getkey.ny,package.sh,planner.ld} >>"$run/toolchain.txt"
     bash "$src/plan/build.sh" "$run/plan"

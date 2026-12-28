@@ -8,7 +8,7 @@ prepare_vessel() {
     qemu-system-x86_64 --version >>"$run/toolchain.txt"
     sha256sum runtime/manifest.json >>"$run/toolchain.txt"
     cp -a .cargo Cargo.toml Cargo.lock rust-toolchain.toml VERSION boot crates kernel assets targets vessels "$source_root/"
-    cp -a tools/xtask tools/desktop-preferences-probe "$source_root/tools/"
+    cp -a tools/xtask "$source_root/tools/"
     cp oculus/src/oculus/lattice/stage-edges.mat "$source_root/oculus/src/oculus/lattice/"
     ln -s "$(realpath -e runtime)" "$source_root/runtime"
     export CARGO_TARGET_DIR="$source_root/target"

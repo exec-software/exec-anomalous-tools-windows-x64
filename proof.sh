@@ -80,7 +80,7 @@ guest_proof() (
     cp "$evidence/client.exe" "$source_root/"
     # The peer and failure stubs in the original assembly still write directly.
     # Only calls from the unchanged Ny object go through the private wrapper.
-    binding=vessels/anomalous-ny-vessel/entry.S
+    binding=vessels/ny-vessel/entry.S
     {
         sed 's/anomalous_rite_console_write/windows_native_write/g' "$root/$binding"
         printf '\n.set pe_raw, %s\n.set pe_size, %s\n.set pe_entry, %s\n' "$raw" "$size" "$entry"
