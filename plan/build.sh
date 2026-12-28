@@ -25,7 +25,7 @@ out=$(cd "$1" && pwd -P)
     sha256sum manifest.json nilcompiler nilassembler nilinterpreter nillib/native/libnilruntime_freestanding.a
 ) >"$out/planner-sdk.txt"
 cd "$out"
-"$sdk/nilcompiler" --quiet --no-bundle --no-stdlib -o planner.nil "$src/$profile.ny"
+"$sdk/nilcompiler" --quiet --no-bundle --no-stdlib -o planner.nil "$src/$profile.ny" "$src/placement.ny"
 "$sdk/nilassembler" --unmanaged --freestanding --no-red-zone --code-model large \
     -o planner.o planner.nil
 nm -u planner.o | awk '{print $NF}' | sort >planner.imports

@@ -154,7 +154,8 @@ boot_peer() (
     local accepted='{"schema":1,"event":"kernel.ny_vessel.image.accepted","level":"info","transport":"com1","input_bytes":9864,"sha256":"'"$pin"'"}'
     local visit_label=$accel-$memory-$label
     if [[ -n $refusal ]]; then
-        visit_label=$refusal
+        # Keep separate evidence for layouts that share a refusal reason.
+        visit_label=${7:-$refusal}
     fi
     local trace=execution-$visit_label.log serial=serial-$visit_label.log
     local options=()
@@ -228,7 +229,7 @@ boot_peer() (
             echo "Guest refused $refusal after one write and release" | tee -a plan/refusals.txt
         else
             verify_planned_visits "$refusal"
-            echo "Guest refused $refusal before peer entry" | tee -a plan/refusals.txt
+            echo "Guest refused $refusal before peer entry${7:+ ($visit_label)}" | tee -a plan/refusals.txt
         fi
         exit 0
     fi

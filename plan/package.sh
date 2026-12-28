@@ -14,7 +14,7 @@ prepare_planned_peer() (
     cd "$root"
     local vessel=vessels/ny-vessel carrier=$source_root/build/ny-plan
     mkdir -p "$carrier"
-    sha256sum "$src/plan"/{build.sh,entry.S,"$profile.ny",package.sh,planner.ld} >>"$run/toolchain.txt"
+    sha256sum "$src/plan"/{build.sh,entry.S,"$profile.ny",placement.ny,package.sh,planner.ld} >>"$run/toolchain.txt"
     bash "$src/plan/build.sh" "$run/plan" "$profile"
     nm -n "$run/plan/planner.elf" >"$run/plan/symbols.txt"
     cp "$run/plan/planner.bin" "$carrier/"
@@ -227,8 +227,8 @@ verify_planned_visits() (
 )
 
 # Repeat the boot with the same disk. Framing cases change the header,
-# truncate the body or change the trailer. Three private copies of the application
-# exercise name resolution, transfer policy and whole-file identity.
+# truncate the body or change the trailer. Private copies exercise section
+# placement, full-width thunks, name resolution, policy and file identity.
 verify_plan_refusals() (
     cd "$run"
     local reason table variant lookup=1632 name=0x6a0 expected=97
@@ -265,7 +265,22 @@ verify_plan_refusals() (
         esac
         boot_peer A "$expected" 96M tcg "$reason" "$variant"
     done
-    sha256sum plan/ny_plan_{declined,policy_mismatch,digest_mismatch}.bin >plan/refusal-inputs.sha256
+    # Both profiles put the second section header at file offset 512.
+    # Moving .rdata onto the code RVA must fail before the first span.
+    variant=$run/plan/ny_plan_declined_rdata.bin
+    cp "$profile.exe" "$variant"
+    printf '\x00\x10\x00\x00' | dd of="$variant" bs=1 seek=524 conv=notrunc status=none
+    boot_peer A "$expected" 96M tcg ny_plan_declined "$variant" ny_plan_declined_rdata
+
+    # Both tables still agree. The name RVA itself must fit a DWORD.
+    variant=$run/plan/ny_plan_declined_thunk.bin
+    cp "$profile.exe" "$variant"
+    for table in 1536 "$lookup"; do
+        printf '\x80' | dd of="$variant" bs=1 seek=$((table+7)) conv=notrunc status=none
+    done
+    boot_peer A "$expected" 96M tcg ny_plan_declined "$variant" ny_plan_declined_thunk
+    sha256sum plan/ny_plan_{declined,declined_rdata,declined_thunk,policy_mismatch,digest_mismatch}.bin \
+        >plan/refusal-inputs.sha256
     if [[ $profile == rot13 ]]; then
         for reason in ny_vessel_peer_input_length ny_vessel_peer_input_not_printable ny_vessel_peer_input_failed; do
             boot_peer A N 96M tcg "$reason"

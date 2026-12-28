@@ -32,7 +32,8 @@ The default `Hello, Ny!` produces `Uryyb, Al!`. The second example
 produces `Uryyb sebz gur frpbaq qryvirel!`. Both exit with status 0.
 Quote a single string of 1–32 printable ASCII characters.
 The driver sends the length and text after the guest accepts the PE.
-The [Ny planner](plan/rot13.ny) checks four sections and resolves five
+The [Ny planner](plan/placement.ny) uses the [ROT13 profile](plan/rot13.ny)
+to check four sections and resolve five
 imports. The guest verifies 524 prepared bytes and 8,192 zeroed bytes.
 In this mode the guest checks all input before starting the utility. Up to
 16 bytes arrive in the first read. The utility changes those bytes and
@@ -95,7 +96,7 @@ cargo xtask verify-ny-live-filter-peer-transcript LOG 'Hello, ' 'Ny!' 'Uryyb, Al
 Both commands use 13 samples covering every printable ASCII byte and
 lengths 1, 16, 17, 31 and 32. The 31-byte sample ends in a space.
 The guest test traces every launch at 96 or 320 MiB. It also repeats
-the seven file refusal cases below, swapping WriteFile and Sleep for
+the nine file refusal cases below, swapping WriteFile and Sleep for
 the import-order test, then checks oversized, nonprintable and truncated
 input after file acceptance. The last two cases contain a valid first
 chunk. All refusals must precede application entry.
@@ -195,7 +196,7 @@ detect changes to files but do not authenticate the bundle.
 The [Ny reader](getkey.ny) checks the sections, directories, import names,
 thunks and metadata. Inspection needs only the hosted SDK and the input.
 The smoke test boots the same image five times with different keys,
-then checks seven expected refusals on that same disk.
+then checks nine expected refusals on that same disk.
 The optional Wine command runs the executable on Linux with
 redirected input and output in a temporary prefix.
 
@@ -228,9 +229,24 @@ cargo xtask verify-ny-sectioned-peer-transcript /absolute/path/to/serial-tcg-96M
 
 ## How the guest loads the file
 
-The disk contains the [Ny planner](plan/getkey.ny), a digest, a placement
-policy and a native template with empty code and import ranges. Look for
-these events in a successful 51-record serial log.
+GetKey and ROT13 share [one Ny implementation](plan/placement.ny) for
+validating the file, resolving imports and planning seven transfers.
+Each build compiles it with either the [GetKey profile](plan/getkey.ny)
+or the [ROT13 profile](plan/rot13.ny). Only the selected profile is
+present on a disk. Its executable digest, native bindings, placement
+policy and empty template belong to that disk.
+
+| Profile | Code bytes | Read-only bytes | Writable zero-fill | Fourth binding |
+| --- | ---: | ---: | ---: | --- |
+| GetKey | 154 | 230 | 0 | `SetConsoleMode` |
+| ROT13 | 288 | 236 | 8,192 | `Sleep` |
+
+Both programs keep the IAT one page after the entry. The planner checks
+the entire layout and both 64-bit thunk tables before emitting any span.
+The receiver separately checks its compiled policy and the file digest.
+A file cannot choose a different profile.
+
+For GetKey, look for these events in a successful 51-record serial log.
 
 1. `kernel.ny_vessel.ready` tells the driver to send the complete 9,864-byte
    file over COM1. The kernel checks the header, length and trailer.
@@ -265,6 +281,8 @@ user address range empty.
 | Stop after 200 file bytes | `ny_plan_transfer_failed` | 0 |
 | Wrong trailer | `ny_plan_trailer_invalid` | 0 |
 | Unknown import name | `ny_plan_declined` before any transfer | 0 |
+| `.rdata` moved onto the code RVA | `ny_plan_declined` before any transfer | 0 |
+| High bit set in both first thunks | `ny_plan_declined` before any transfer | 0 |
 | ReadFile and WriteFile swapped in both tables | Seven transfers, then `ny_plan_policy_mismatch` | 0 |
 | First code byte changed | Seven transfers, then `ny_plan_digest_mismatch` | 0 |
 
