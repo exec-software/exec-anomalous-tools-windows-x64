@@ -205,7 +205,12 @@ executed_blocks() {
 # its final submission and count only its own block of execution. Keep
 # both the original TCG log and the two slices used for counting.
 verify_planned_visits() (
-    local first last start submit name spans=7
+    local first last start submit name spans=7 read_failed=${3:-0}
+    case $read_failed in
+        0) ;;
+        1) [[ $profile == rot13 && -z ${1:-} && ${2:-} == 1 ]] || exit 1 ;;
+        *) echo 'Invalid ReadFile outcome' >&2; exit 1 ;;
+    esac
     case ${1:-} in
         ny_plan_selection_invalid|ny_plan_selection_failed|\
         ny_plan_frame_invalid|ny_plan_length_invalid|ny_plan_trailer_invalid|ny_plan_transfer_failed)
@@ -248,7 +253,8 @@ verify_planned_visits() (
     if [[ $profile == rot13 ]]; then
         require_visits rot13_read_file "$((deliveries + 1))"
         require_visits rot13_sleep "$deliveries"
-        require_visits rot13_eof 1
+        require_visits rot13_read_failed "$read_failed"
+        require_visits rot13_eof "$((1 - read_failed))"
     else
         require_visits getkey_read_file 1
         require_visits getkey_set_console_mode 1

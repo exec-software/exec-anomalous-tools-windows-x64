@@ -5,6 +5,8 @@ in either order during one boot of an opt-in disk. A separate recovery
 mode lets the guest refuse a file and ask for a fresh selection before
 any application runs. GetKey echoes one key and sets an exit code.
 ROT13 changes text in a writable buffer and reads again until EOF.
+A [failed read](#launch-another-program-after-a-failed-read) can also
+end ROT13 with exit code 1 before a fresh program starts.
 Both run the publisher's original x64 instructions in a supervised
 user task. The guest needs no Windows installation or Wine. Separate
 [compiled console clients](#windows-console-handles) test independent
@@ -144,6 +146,45 @@ last argument is the live reply, empty for buffered input or EOF.
 ```sh
 cargo xtask verify-ny-recovery-transcript "$evidence/serial-tcg-96M-key-filter.log" getkey ny_plan_declined rot13 'Hello, Ny!' ''
 cargo xtask verify-ny-recovery-transcript "$evidence/serial-tcg-320M-live.log" getkey ny_plan_digest_mismatch live 'Hello, ' 'Ny!'
+```
+
+## Launch another program after a failed read
+
+Use the selectable disk built with this revision. Supply the original
+GetKey and ROT13 files, 1–16 printable ASCII characters for the first
+ROT13 write, then the next program's mode and input.
+
+```sh
+./djinn run -- windows-x64-failover "$image" /path/to/getkey.exe /path/to/rot13.exe AB getkey Z
+./djinn run -- windows-x64-failover "$image" /path/to/getkey.exe /path/to/rot13.exe 'Hello, ' live Reset
+```
+
+In the first example ROT13 prints `NO`. The driver waits for the guest
+to confirm that write, then simulates an input device failure on the
+next `ReadFile`. The binding returns false with a zero byte count. The
+original program calls `ExitProcess(1)`. After both tasks retire and the
+free frame count returns to its boot value, GetKey echoes `Z` and exits
+122. In the second example a new ROT13 instance prints `Erfrg` and waits.
+Type `Again` to see `Ntnva` and a successful exit.
+
+The initial request uses `NYF1` and profile byte 2. Only the first live
+reply in that session reserves byte `0xff` for a read error. Zero still
+means EOF and yields exit 0. A malformed reply still ends the test.
+The failure record follows the first release. The driver checks both
+before sending a new `NYN1` choice. There is no third selection. The
+test covers a program handling a failed call and exiting on its own.
+It does not recover a crashed process.
+
+Run `./djinn run -- windows-x64-failover-smoke` for four failed reads
+followed by successful launches, a normal EOF control and seven terminal
+cases. Set `evidence` to the printed directory. Replay checks the original
+stream, including both application exits and the release between them.
+The last argument supplies the second program's live reply, empty for
+GetKey, buffered input or EOF.
+
+```sh
+cargo xtask verify-ny-failover-transcript "$evidence/serial-tcg-96M-key.log" AB getkey Z ''
+cargo xtask verify-ny-failover-transcript "$evidence/serial-tcg-320M-live.log" 'Hello, ' live Reset Again
 ```
 
 ## Run ROT13

@@ -19,7 +19,7 @@ check_block_retries() (
 # against its own symbol tables with the ordinary planner/peer verifier.
 verify_pair_visits() (
     local log=blocks-$2.log label=$2 first=$3 second=$5 refusal=${7:-}
-    local entry resume gate boundary starts=9
+    local entry resume gate boundary starts=9 first_read_failed=${8:-0}
     # One planner and its speaking vessel, then (on success) another
     # planner and the complete six-run vessel suite. A refusal can also
     # end the session before the second planner, or just after it exits.
@@ -27,7 +27,8 @@ verify_pair_visits() (
         '') ;;
         ny_plan_selection_invalid|ny_plan_selection_failed|ny_plan_selection_early|\
         ny_plan_frame_invalid|ny_plan_length_invalid|\
-        ny_plan_trailer_invalid|ny_plan_transfer_failed|ny_vessel_peer_input_not_printable)
+        ny_plan_trailer_invalid|ny_plan_transfer_failed|\
+        ny_vessel_peer_input_not_printable|ny_vessel_peer_input_length)
             starts=2 ;;
         ny_plan_declined|ny_plan_policy_mismatch|ny_plan_digest_mismatch) starts=3 ;;
         *) echo "Unexpected pair refusal: $refusal" >&2; exit 1 ;;
@@ -60,7 +61,9 @@ verify_pair_visits() (
 
     local profile=$first visit_label=$label-1 trace=execution-$label-1.log
     head -n "$boundary" -- "$log" >"$first/$trace"
-    (cd "$first" && verify_planned_visits '' "$4") | tee -a visits.txt
+    # Only the first launch can be offered a failed read. Even when
+    # ROT13 is selected again, the new invocation must reach normal EOF.
+    (cd "$first" && verify_planned_visits '' "$4" "$first_read_failed") | tee -a visits.txt
     if (( starts == 2 )); then return 0; fi
 
     profile=$second

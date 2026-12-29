@@ -19,14 +19,19 @@ validate_input() {
 
 mode=${1:-}
 case $mode in
-    image|smoke|pair-smoke|recover-smoke) [[ $# == 1 ]] || exit 2 ;;
-    pair|recover)
+    image|smoke|pair-smoke|recover-smoke|failover-smoke) [[ $# == 1 ]] || exit 2 ;;
+    pair|recover|failover)
         if [[ $mode == pair ]]; then
             [[ $# == 8 ]] || exit 2
             validate_input "$5" "$6"
             validate_input "$7" "$8"
         else
-            [[ $# == 7 && ( $5 == getkey || $5 == rot13 ) ]] || exit 2
+            [[ $# == 7 ]] || exit 2
+            if [[ $mode == failover ]]; then
+                validate_input live "$5"
+            else
+                [[ $5 == getkey || $5 == rot13 ]] || exit 2
+            fi
             validate_input "$6" "$7"
         fi
         [[ -d $2 && -f $3 && -f $4 ]] || { echo 'Expected an image directory and both executable files.' >&2; exit 2; }
@@ -42,7 +47,7 @@ case $mode in
         [[ -d $2 && -f $4 ]] || { echo 'Expected an image directory and an executable file.' >&2; exit 2; }
         bundle=$(realpath -e -- "$2")
         file=$(realpath -e -- "$4") ;;
-    *) echo 'usage: selectable.sh image|smoke|pair-smoke|recover-smoke | launch IMAGE_DIR getkey|rot13|live EXE TEXT | pair IMAGE_DIR GETKEY_EXE ROT13_EXE MODE1 TEXT1 MODE2 TEXT2 | recover IMAGE_DIR GETKEY_EXE ROT13_EXE FIRST_PROFILE MODE TEXT' >&2; exit 2 ;;
+    *) echo 'usage: selectable.sh image|smoke|pair-smoke|recover-smoke|failover-smoke | launch IMAGE_DIR getkey|rot13|live EXE TEXT | pair IMAGE_DIR GETKEY_EXE ROT13_EXE MODE1 TEXT1 MODE2 TEXT2 | recover IMAGE_DIR GETKEY_EXE ROT13_EXE FIRST_PROFILE MODE TEXT | failover IMAGE_DIR GETKEY_EXE ROT13_EXE FIRST_TEXT MODE TEXT' >&2; exit 2 ;;
 esac
 
 root=$(cd "$(dirname "$0")/../.." && pwd -P)
@@ -82,7 +87,7 @@ stage_release() (
     acquire_release "$2"
 )
 
-if [[ $mode == pair || $mode == recover ]]; then
+if [[ $mode == pair || $mode == recover || $mode == failover ]]; then
     stage_release getkey "$key_file"
     stage_release rot13 "$filter_file"
 elif [[ $mode == smoke || $mode == *-smoke ]]; then
@@ -147,13 +152,14 @@ if [[ $mode == recover || $mode == recover-smoke ]]; then
     else
         smoke_recovery
     fi
-elif [[ $mode == pair || $mode == pair-smoke ]]; then
+elif [[ $mode == pair || $mode == pair-smoke || $mode == failover || $mode == failover-smoke ]]; then
     source "$src/plan/pair.sh"
-    if [[ $mode == pair ]]; then
-        boot_pair "$5" "$6" "$7" "$8" 96M tcg pair
-    else
-        smoke_pairs
-    fi
+    case $mode in
+        pair) boot_pair "$5" "$6" "$7" "$8" 96M tcg pair ;;
+        pair-smoke) smoke_pairs ;;
+        failover) boot_failover "$5" "$6" "$7" 96M tcg failover ;;
+        failover-smoke) smoke_failover ;;
+    esac
 elif [[ $mode == smoke ]]; then
     run_profile getkey
     run_profile rot13

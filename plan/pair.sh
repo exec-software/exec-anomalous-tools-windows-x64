@@ -8,6 +8,7 @@ send_next_selection() {
         ny_plan_selection_invalid_single) printf 'NYS1\x02' ;;
         ny_plan_selection_invalid_pair) printf 'NYP1\x02' ;;
         ny_plan_selection_invalid_version) printf 'NYN2\x02' ;;
+        ny_plan_selection_invalid_phase) printf 'NYF1\x02' ;;
         ny_plan_selection_invalid_id) printf 'NYN1\x03' ;;
         ny_plan_selection_failed) printf 'NYN1' ;;
         *) send_selection "$visit_label" NYN1 ;;
@@ -33,13 +34,15 @@ exchange_pair_member() {
     fi
     if [[ $protocol == NYN1 ]]; then
         case $refusal in
-            ny_plan_declined) application=getkey/getkey.exe ;;
+            ny_plan_declined)
+                if [[ $profile == rot13 ]]; then application=getkey/getkey.exe
+                else application=rot13/rot13.exe; fi ;;
             ny_plan_digest_mismatch) application=$refusal.bin ;;
         esac
         send_next_selection >&"$in"
         selection=sent
     fi
-    exchange_peer "$protocol"
+    exchange_peer "$protocol" "${4:-prompt}"
     continuations[index]=$second
     counts[index]=$deliveries
     outputs[index]=$expected
@@ -53,12 +56,16 @@ exchange_pair_member() {
 # final permitted action, then stop immediately.
 verify_pair_refusal() {
     local reference=tcg-96M-key-filter stop=ready occurrence=2
+    if [[ $scenario != pair ]]; then reference=tcg-96M-key; fi
     case $refusal in
-        ny_vessel_peer_input_not_printable)
-            reference=tcg-96M-live-eof
+        ny_vessel_peer_input_not_printable|ny_vessel_peer_input_length)
+            if [[ $scenario == pair ]]; then reference=tcg-96M-live-eof
+            else reference=tcg-96M-control; fi
             stop=released
             occurrence=1 ;;
-        ny_plan_selection_early) stop=released; occurrence=1 ;;
+        ny_plan_selection_early)
+            if (( first_read_failed )); then stop=peer.failed; else stop=released; fi
+            occurrence=1 ;;
         ny_plan_selection_*) stop=next; occurrence=1 ;;
     esac
     {
@@ -85,14 +92,35 @@ report_pair_member() (
     if [[ $profile == getkey ]]; then input=$(printf '%d' "'${keys[index]}"); fi
     serial=$part
     visit_label=$visit_label-$((index + 1))
-    report_peer
+    report_peer "${2:-0}"
 )
+
+# Never offer a second program on the strength of the prompt alone.
+# Match the first application's exit, release and (for a failed read)
+# failure record consecutively, using this boot's free frame count.
+require_filter_retirement() {
+    local frames count=$((3 + first_read_failed))
+    frames=$(sed -n '/"event":"kernel.memory.ready"/s/.*"free_frames":\([0-9]*\).*/\1/p' "$serial")
+    [[ $frames =~ ^[1-9][0-9]*$ ]]
+    [[ $(grep -Fc '"run":"peering"' "$serial") == 1 ]]
+    [[ $(grep -Fc '"event":"kernel.ny_vessel.released"' "$serial") == 1 ]]
+    [[ $(grep -Fc '"event":"kernel.ny_vessel.peer.failed"' "$serial") == "$first_read_failed" ]]
+    {
+        printf '{"schema":1,"event":"kernel.ny_vessel.exited","level":"info","sequence":3,"status":"ok","run":"peering","code":%d,"returned_from_ny":false}\r\n' "$first_read_failed"
+        printf '{"schema":1,"event":"kernel.ny_vessel.released","level":"info","free_frames":%s,"initial_free_frames":%s,"data_owned_frames":0,"table_owned_frames":0,"active_circles":0,"active_tasks":0,"active_mappings":0,"channel_retired":true,"region_wiped":true,"transition_stack_wiped":true}\r\n' "$frames" "$frames"
+        if (( first_read_failed )); then
+            printf '{"schema":1,"event":"kernel.ny_vessel.peer.failed","level":"info","launch":1,"profile":"rot13","operation":"ReadFile","code":1,"deliveries":1,"retired":true}\r\n'
+        fi
+        printf '%s\r\n' "$next_prompt"
+    } | cmp - <(tail -n "$count" "$serial")
+}
 
 boot_pair() (
     local modes=("$1" "$3") keys=("$2" "$4") memory=$5 accel=$6 visit_label=$7 refusal=${8:-}
     local trace=execution-$visit_label.log serial=serial-$visit_label.log image=ny-vessel-test.img
     local profiles=("${1/live/rot13}" "${3/live/rot13}") continuations=('' '') counts=(0 0) outputs=()
     local first_failure= second_failure=$refusal rc=0 selection=pending input_error=0
+    local scenario=${9:-pair} opening=NYP1 reply=prompt first_read_failed=0
     local pid in out plan_trace_range profile=getkey pin image_command
     local next_prompt='{"schema":1,"event":"kernel.ny_vessel.next","level":"info","protocol":"NYN1","launch":2}'
     cd "$run"
@@ -103,16 +131,32 @@ boot_pair() (
     if [[ $accel == tcg ]]; then
         plan_trace_range="0x$(cd getkey && symbol_address anomalous_ny_vessel_image_start)+0x2000"
     fi
+    case $scenario in
+        pair) ;;
+        eof) opening=NYF1; reply=eof ;;
+        failure)
+            opening=NYF1
+            reply=read_failed
+            first_read_failed=1
+            case $refusal in
+                ny_plan_selection_early) reply=queued ;;
+                # Exercise the ordinary pair's rejection of the same byte.
+                ny_vessel_peer_input_length) opening=NYP1; first_read_failed=0 ;;
+                ny_vessel_peer_input_not_printable) reply=prompt; first_read_failed=0 ;;
+            esac ;;
+        *) exit 2 ;;
+    esac
     case $refusal in
-        ny_plan_selection_early|ny_vessel_peer_input_not_printable)
+        ny_plan_selection_early|ny_vessel_peer_input_not_printable|ny_vessel_peer_input_length)
             first_failure=$refusal
             second_failure= ;;
     esac
     start_peer_guest
-    exchange_pair_member 0 NYP1 "$first_failure"
+    exchange_pair_member 0 "$opening" "$first_failure" "$reply"
     if [[ -z $first_failure ]]; then
         [[ $selection == next ]] || { echo "Missing handoff in $run/$serial" >&2; exit 1; }
         if (( input_error )); then exit 2; fi
+        if [[ $opening == NYF1 ]]; then require_filter_retirement; fi
         exchange_pair_member 1 NYN1 "$second_failure"
     elif [[ $selection == next ]]; then
         echo 'Unexpected handoff after failed first launch' >&2
@@ -125,16 +169,21 @@ boot_pair() (
         verify_pair_refusal
     else
         [[ $rc == 33 ]] || { echo "QEMU failed for $visit_label with status $rc" >&2; exit 1; }
-        (cd "$source_root" && "${xtask[@]}" verify-ny-pair-transcript "$run/$serial" \
-            "$1" "$2" "${continuations[0]}" "$3" "$4" "${continuations[1]}")
+        if (( first_read_failed )); then
+            (cd "$source_root" && "${xtask[@]}" verify-ny-failover-transcript "$run/$serial" \
+                "$2" "$3" "$4" "${continuations[1]}")
+        else
+            (cd "$source_root" && "${xtask[@]}" verify-ny-pair-transcript "$run/$serial" \
+                "$1" "$2" "${continuations[0]}" "$3" "$4" "${continuations[1]}")
+        fi
     fi
     if [[ $accel == tcg ]]; then
         verify_pair_visits "$trace" "$visit_label" "${profiles[0]}" "${counts[0]}" \
-            "${profiles[1]}" "${counts[1]}" "$refusal" >/dev/null
+            "${profiles[1]}" "${counts[1]}" "$refusal" "$first_read_failed" >/dev/null
     fi
     if [[ -z $refusal ]]; then
         if (( input_error )); then exit 2; fi
-        report_pair_member 0
+        report_pair_member 0 "$first_read_failed"
         report_pair_member 1
     fi
 )
@@ -164,5 +213,31 @@ smoke_pairs() (
     for reason in ny_plan_selection_early ny_plan_selection_failed ny_plan_declined \
                   ny_plan_trailer_invalid ny_plan_digest_mismatch; do
         boot_pair getkey A rot13 'Hello, Ny!' 96M tcg "$reason" "$reason"
+    done
+)
+
+# Supply the supervised first reply separately from the second program's
+# stdin. A regular EOF is the control for the one-byte device error.
+boot_failover() {
+    boot_pair live "$1" "$2" "$3" "$4" "$5" "$6" "${7:-}" "${8:-failure}"
+}
+
+smoke_failover() (
+    local label reason
+    cd "$run"
+    boot_failover AB getkey Z 96M tcg tcg-96M-key
+    boot_failover 0123456789ABCDef rot13 0123456789ABCDefZYXWVUTSRQPONMLK 320M tcg tcg-320M-filter
+    boot_failover 'Hello, ' live Reset 320M tcg tcg-320M-live <<<'Again'
+    boot_failover A live AB 96M tcg tcg-96M-live-eof </dev/null
+    boot_failover AB getkey Z 96M tcg tcg-96M-control '' eof
+    printf 'NO' | cmp - stdout-tcg-96M-key-1.bin
+    printf 'ErfrgNtnva' | cmp - stdout-tcg-320M-live-2.bin
+
+    for label in ny_vessel_peer_input_not_printable ny_vessel_peer_input_length \
+                 ny_plan_selection_early ny_plan_selection_invalid_phase ny_plan_selection_invalid_id \
+                 ny_plan_declined ny_plan_trailer_invalid; do
+        reason=$label
+        if [[ $label == ny_plan_selection_invalid_* ]]; then reason=ny_plan_selection_invalid; fi
+        boot_failover AB getkey Z 96M tcg "$label" "$reason"
     done
 )

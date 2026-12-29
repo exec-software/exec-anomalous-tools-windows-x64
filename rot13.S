@@ -1,17 +1,18 @@
-# The pinned x64 filter receives one or two chunks and then EOF. Its
-# instructions do the transformation in their own zero-filled .data.
+# The pinned x64 filter receives one or two chunks before EOF, or one
+# chunk before a supervised read failure. It transforms its own .data.
 .section .text.ny_vessel_rite,"ax",@progbits
 .p2align 4
-.set rot13_stack_top, 0x0000600000009000
+.set rot13_stack_top, anomalous_ny_vessel_entry + 0x8000
 .set rot13_stdin,  0x000000010000000a
 .set rot13_stdout, 0x000000010000000b
 .set rot13_capacity, 8192
 .set rot13_limit, 16
+.set rot13_read_failure_mode, 3
 .global anomalous_ny_vessel_serial_peer_entry
 .type anomalous_ny_vessel_serial_peer_entry, @function
 anomalous_ny_vessel_serial_peer_entry:
     cld
-    movabsq $rot13_stack_top, %rax
+    leaq rot13_stack_top(%rip), %rax
     cmpq %rax, %rsp
     jne .Lvessel_invalid
     subq $32, %rsp
@@ -37,6 +38,12 @@ rot13_sleep:
     jnz .Lvessel_invalid
     retq
 
+# Keep invalid arguments close to the checks so the short branches
+# leave room in the fixed two-page carrier for the failed read.
+.Largument_failed:
+    xorl %eax, %eax
+    retq
+
 rot13_read_file:
     xorl %eax, %eax
     jmp .Lcheck_io
@@ -45,31 +52,31 @@ rot13_write_file:
 .Lcheck_io:
     # Leave 256 bytes for native saves and calls in the guarded stack
     # page. Exclude our return address, home area and fifth argument.
-    movabsq $rot13_stack_top, %r11
+    leaq rot13_stack_top(%rip), %r11
     movq %r11, %r10
     subq %rsp, %r10
     cmpq $(4096 - 256), %r10
-    ja .Lio_failed
+    ja .Largument_failed
     subq $4, %r11
     cmpq %r11, %r9
-    ja .Lio_failed
+    ja .Largument_failed
     leaq 8(%rsp), %r10
     testb $15, %r10b
-    jnz .Lio_failed
+    jnz .Largument_failed
     addq $40, %r10
     cmpq %r10, %r9
-    jb .Lio_failed
+    jb .Largument_failed
     movl $0, (%r9)
     cmpq $0, 40(%rsp)
-    jne .Lio_failed
+    jne .Largument_failed
     # The only admitted buffer is the entire PE .data range below the
     # mailbox. It cannot overlap a DWORD on the caller's stack.
     leaq rot13_data(%rip), %r10
     cmpq %r10, %rdx
-    jne .Lio_failed
+    jne .Largument_failed
     leal -1(%r8), %r11d
     cmpl $(rot13_capacity - 1), %r11d
-    ja .Lio_failed
+    ja .Largument_failed
     movq %r9, 8(%rsp)
     testl %eax, %eax
     jnz .Lwrite
@@ -79,10 +86,19 @@ rot13_write_file:
     jne .Lio_failed
     cmpb $0, rot13_pending(%rip)
     jne .Lio_failed
-    # In this peer the mode cell holds the number of deliveries. A full
-    # 16-byte read can be the last, so the byte count cannot signal EOF.
+    # The supervisor can signal a failed second read only after the
+    # first write commits. The caller's output DWORD is already zero.
     movzbl rot13_completed(%rip), %eax
-    cmpq anomalous_ny_vessel_mode(%rip), %rax
+    movq anomalous_ny_vessel_mode(%rip), %r11
+    cmpq $rot13_read_failure_mode, %r11
+    jne .Lread_count
+    cmpl $1, %eax
+    je rot13_read_failed
+    jmp .Lvessel_invalid
+.Lread_count:
+    # A full 16-byte read can be the last. The ordinary modes count
+    # deliveries so even a full final read is followed by EOF.
+    cmpq %r11, %rax
     je rot13_eof
     # Retries request the previous write count, which may be short.
     # Save the DWORD capacity in the caller's Win64 home area.
@@ -109,6 +125,11 @@ rot13_read_returned:
     jmp .Lcopy
 
 .Lio_failed:
+    xorl %eax, %eax
+    retq
+
+rot13_read_failed:
+    # Return FALSE. The unmodified filter chooses its own exit status.
     xorl %eax, %eax
     retq
 
@@ -170,7 +191,7 @@ rot13_write_returned:
 rot13_exit_process:
     movl %ecx, %eax
     movq %rax, anomalous_ny_vessel_status(%rip)
-    movabsq $rot13_stack_top, %rsp
+    leaq rot13_stack_top(%rip), %rsp
     jmp .Lvessel_exit
 
 .section .bss.ny_vessel_state,"aw",@nobits

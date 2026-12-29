@@ -145,6 +145,13 @@ continue_filter() {
     hex=${message#"$prefix"}
     printf -v preview '%b' "$(printf '%s' "${hex:0:capacity*2}" | sed 's/../\\x&/g')"
     printf 'ROT13 first write: %s\n' "$preview"
+    # The supervised test can close its first input with an explicit
+    # device error. The second program still reads from the caller.
+    case ${2:-prompt} in
+        read_failed) printf '\xff' >&"$in"; return ;;
+        queued) printf '\xffNYN1\x01' >&"$in"; return ;;
+        eof) printf '\0' >&"$in"; return ;;
+    esac
     case $refusal in
         ny_vessel_peer_input_length) printf '\x03' >&"$in" ;;
         ny_vessel_peer_input_not_printable) printf '\x01\n' >&"$in" ;;
@@ -219,7 +226,7 @@ exchange_peer() {
             [[ $selection == refused ]] || { echo 'Premature retry prompt' >&2; exit 1; }
             selection=retry
             return
-        elif [[ $protocol == NYP1 && ${line%$'\r'} == "$next_prompt" ]]; then
+        elif [[ ( $protocol == NYP1 || $protocol == NYF1 ) && ${line%$'\r'} == "$next_prompt" ]]; then
             [[ $sent == $((2 + live)) ]] || { echo 'Premature second prompt' >&2; exit 1; }
             selection=next
             return
@@ -260,7 +267,7 @@ exchange_peer() {
             esac
             sent=2
         elif [[ $live == 1 && $line == *'kernel.ny_vessel.peer.waiting'* ]]; then
-            continue_filter "${line%$'\r'}"
+            continue_filter "${line%$'\r'}" "${2:-prompt}"
             sent=3
         fi
     done
@@ -278,7 +285,7 @@ report_peer() {
     if [[ $profile == rot13 ]]; then
         # The verifier checked each write separately. Reassemble stdout in commit order.
         output_hex=$(sed -n '/"event":"kernel.ny_vessel.peer.committed"/s/.*"output_hex":"\([0-9a-f]*\)".*/\1/p' "$serial" | tr -d '\n')
-        [[ $output_hex =~ ^([0-9a-f]{2}){1,32}$ && $actual_exit == 0 ]]
+        [[ $output_hex =~ ^([0-9a-f]{2}){1,32}$ && $actual_exit == "${1:-0}" ]]
         printf -v output '%b' "$(printf '%s' "$output_hex" | sed 's/../\\x&/g')"
         [[ $output == "$expected" ]]
         printf '%s' "$output" >"stdout-$visit_label.bin"

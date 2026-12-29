@@ -21,6 +21,7 @@ revision in an assembled Anomalous checkout from this unit’s directory.
 ../../djinn run -- windows-x64-selectable-smoke
 ../../djinn run -- windows-x64-pair-smoke
 ../../djinn run -- windows-x64-recover-smoke
+../../djinn run -- windows-x64-failover-smoke
 ```
 
 ## Package the source
@@ -28,7 +29,7 @@ revision in an assembled Anomalous checkout from this unit’s directory.
 Use the [Execute Starter Kit](https://github.com/exec-software/exec/blob/b1544f1ca078d34c90cca51ac9e07c5f2b9795e1/docs/projects.md)
 with `KIT` set to its absolute checkout path. Inspection, checking and
 source packaging work in a standalone clone. The build and test recipes
-use the first two commands above. The optional Wine reference checks all three portable clients. The six
+use the first two commands above. The optional Wine reference checks all three portable clients. The seven
 additional smoke tests exercise the published programs as described in the [Windows guide](README.md).
 
 ```sh
