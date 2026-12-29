@@ -169,6 +169,38 @@ verify_planned_peer() {
     echo 'Verified the application digest and planner in kernel rodata, both empty template ranges and all seven transfers.'
 }
 
+# QEMU logs a translation block before it tries to run it. A host
+# interruption can cancel that attempt and retry the identical block.
+# Keep the raw log. Count the retry once only when both host block and
+# guest PC match the intervening stop record and the full trace repeats.
+executed_blocks() {
+    awk '
+        retry {
+            if ($0 != pending) exit 1
+            retry = 0
+            next
+        }
+        /^Stopped execution of TB chain before / {
+            if (!pending || NF != 8 || $7 != host || $8 != pc) exit 1
+            retry = 1
+            next
+        }
+        {
+            if (pending) print pending
+            pending = ""
+            if ($1 != "Trace") { print; next }
+            pending = $0
+            host = $3
+            split($4, fields, "/")
+            pc = "[" fields[2] "]"
+        }
+        END {
+            if (retry) exit 1
+            if (pending) print pending
+        }
+    ' "$1" || { echo "Unmatched TCG stop or retry in $1" >&2; return 1; }
+}
+
 # Ny and the planner use the same entry address. Identify the planner by
 # its final submission and count only its own block of execution. Keep
 # both the original TCG log and the two slices used for counting.

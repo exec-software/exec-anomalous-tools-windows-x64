@@ -159,19 +159,116 @@ continue_filter() {
     esac
 }
 
-# NYS1 chooses one fixed artifact set before the ordinary NYI1 transfer.
-# Only the selectable test disk requests this exchange.
+# Only the selectable disk requests this exchange. The first byte
+# after the tag is a binary profile identifier.
 send_selection() {
-    case $1 in
-        ny_plan_selection_invalid_version) printf 'NYS2\x01' ;;
-        ny_plan_selection_invalid_id) printf 'NYS1\x03' ;;
-        ny_plan_selection_failed) printf 'NYS1' ;;
+    case $2/$1 in
+        NYS1/ny_plan_selection_invalid_version) printf 'NYS2\x01' ;;
+        NYS1/ny_plan_selection_invalid_id) printf 'NYS1\x03' ;;
+        NYS1/ny_plan_selection_failed) printf 'NYS1' ;;
         *)
             case $profile in
-                getkey) printf 'NYS1\x01' ;;
-                rot13) printf 'NYS1\x02' ;;
+                getkey) printf '%s\x01' "$2" ;;
+                rot13) printf '%s\x02' "$2" ;;
             esac ;;
     esac
+}
+
+# Both the single-launch and paired drivers own one QEMU process. Its
+# descriptors stay open across all exchanges until the terminal status.
+start_peer_guest() {
+    local options=()
+    if [[ $accel == tcg ]]; then
+        options=(-d exec,nochain -dfilter "$plan_trace_range" -D "$trace")
+    else
+        options=(-cpu host)
+    fi
+    # The UART is reset at boot. Wait until the kernel has initialized it
+    # and announced readiness. Every case boots the same loader disk.
+    # Allow slow TCG hosts to finish a traced boot. This wall-clock
+    # deadline is independent of the guest's bounded UART poll budget.
+    coproc guest {
+        exec timeout 120 qemu-system-x86_64 -machine q35 -accel "$accel" -m "$memory" \
+            -drive "format=raw,file=$image,snapshot=on" \
+            -nic none -no-reboot -display none -monitor none -serial stdio \
+            -device isa-debug-exit,iobase=0xf4,iosize=0x04 "${options[@]}"
+    }
+    pid=$guest_PID
+    trap 'kill "$pid" 2>/dev/null || :; wait "$pid" 2>/dev/null || :' EXIT
+    exec {out}<&"${guest[0]}" {in}>&"${guest[1]}"
+}
+
+# Stop at the second prompt only for a paired boot. Keep every serial
+# line, including the handoff, in the original uninterrupted transcript.
+exchange_peer() {
+    local protocol=$1 line
+    local offer='{"schema":1,"event":"kernel.ny_vessel.select","level":"info","protocol":"NYS1","profiles":2}'
+    local selected='{"schema":1,"event":"kernel.ny_vessel.selected","level":"info","profile":"'"$profile"'"}'
+    local accepted='{"schema":1,"event":"kernel.ny_vessel.image.accepted","level":"info","transport":"com1","input_bytes":9864,"sha256":"'"$pin"'"}'
+    while IFS= read -r line <&"$out"; do
+        printf '%s\n' "$line" >>"$serial"
+        if [[ $protocol == NYP1 && ${line%$'\r'} == "$next_prompt" ]]; then
+            [[ $sent == $((2 + live)) ]] || { echo 'Premature second prompt' >&2; exit 1; }
+            selection=next
+            return
+        elif [[ $selection == pending && ${line%$'\r'} == "$offer" ]]; then
+            send_selection "$visit_label" "$protocol" >&"$in"
+            selection=sent
+        elif [[ $selection == sent && ${line%$'\r'} == "$selected" ]]; then
+            selection=confirmed
+        elif [[ $sent == 0 && $line == *'"event":"kernel.ny_vessel.ready"'* ]]; then
+            if [[ $selection != single && $selection != confirmed ]]; then
+                echo "Missing selection acknowledgment for $profile" >&2
+                exit 1
+            fi
+            send_image "$refusal" "$application" >&"$in"
+            sent=1
+        elif [[ $sent == 1 && ${line%$'\r'} == "$accepted" ]]; then
+            if (( live )); then
+                printf '%b%s' "\\$(printf '%03o' "$((128 + ${#key}))")" "$key" >&"$in"
+                sent=2
+                continue
+            fi
+            case $refusal in
+                ny_plan_selection_early) printf '%sNYN1\x02' "$key" >&"$in" ;;
+                ny_vessel_peer_input_length) printf '\x21' >&"$in" ;;
+                # A valid first chunk cannot admit a malformed second one.
+                ny_vessel_peer_input_not_printable) printf '\x11ABCDEFGHIJKLMNOP\n' >&"$in" ;;
+                ny_vessel_peer_input_failed) printf '\x11ABCDEFGHIJKLMNOP' >&"$in" ;;
+                '')
+                    if [[ $profile == rot13 ]]; then
+                        printf '%b' "\\$(printf '%03o' "${#key}")" >&"$in"
+                    fi
+                    printf '%s' "$key" >&"$in" ;;
+                *) echo "Unexpected admission for $refusal" >&2; exit 1 ;;
+            esac
+            sent=2
+        elif [[ $live == 1 && $line == *'kernel.ny_vessel.peer.waiting'* ]]; then
+            continue_filter "${line%$'\r'}"
+            sent=3
+        fi
+    done
+}
+
+report_peer() {
+    # Display the verified guest values, independently of the test inputs.
+    local echo_byte actual_exit echo_char output_hex output
+    actual_exit=$(sed -n '/"run":"peering"/s/.*"code":\([0-9]*\).*/\1/p' "$serial")
+    if [[ $profile == rot13 ]]; then
+        # The verifier checked each write separately. Reassemble stdout in commit order.
+        output_hex=$(sed -n '/"event":"kernel.ny_vessel.peer.committed"/s/.*"output_hex":"\([0-9a-f]*\)".*/\1/p' "$serial" | tr -d '\n')
+        [[ $output_hex =~ ^([0-9a-f]{2}){1,32}$ && $actual_exit == 0 ]]
+        printf -v output '%b' "$(printf '%s' "$output_hex" | sed 's/../\\x&/g')"
+        [[ $output == "$expected" ]]
+        printf '%s' "$output" >"stdout-$visit_label.bin"
+        if (( input_error )); then exit 2; fi
+        printf 'ROT13 (%s %s) printed %s and exited %d\n' "$accel" "$memory" "$output" "$actual_exit" | tee -a results.txt
+        return 0
+    fi
+    echo_byte=$(sed -n '/"event":"kernel.ny_vessel.peer.committed"/s/.*"output_byte":\([0-9]*\).*/\1/p' "$serial")
+    [[ $echo_byte == "$input" && $actual_exit == "$expected" ]]
+    printf -v echo_char '%b' "\\$(printf '%03o' "$echo_byte")"
+    printf 'GetKey (%s %s) echoed %q and exited %d\n' "$accel" "$memory" "$echo_char" "$actual_exit" | tee -a results.txt
 }
 
 # Keep the mode separate from the first application input, which may
@@ -208,78 +305,25 @@ boot_profile() (
         label=$input
     fi
     local refusal=${5:-} application=${6:-$profile.exe} image=ny-vessel-test.img
-    local offer='{"schema":1,"event":"kernel.ny_vessel.select","level":"info","protocol":"NYS1","profiles":2}'
-    local selected='{"schema":1,"event":"kernel.ny_vessel.selected","level":"info","profile":"'"$profile"'"}'
     if [[ $selection == pending ]]; then
         image=../ny-vessel-test.img
         verifier=${verifier/verify-ny-/verify-ny-selected-}
     fi
-    local accepted='{"schema":1,"event":"kernel.ny_vessel.image.accepted","level":"info","transport":"com1","input_bytes":9864,"sha256":"'"$pin"'"}'
     local visit_label=$accel-$memory-$label
     if [[ -n $refusal ]]; then
         # Keep separate evidence for layouts that share a refusal reason.
         visit_label=${7:-$refusal}
     fi
     local trace=execution-$visit_label.log serial=serial-$visit_label.log
-    local options=()
-    if [[ $accel == tcg ]]; then
-        options=(-d exec,nochain -dfilter "$plan_trace_range" -D "$trace")
-    else
-        options=(-cpu host)
-    fi
-    # The UART is reset at boot. Wait until the kernel has initialized it
-    # and announced readiness. Every case boots the same loader disk.
-    # Allow slow TCG hosts to finish a traced boot. This wall-clock
-    # deadline is independent of the guest's bounded UART poll budget.
-    coproc guest {
-        exec timeout 120 qemu-system-x86_64 -machine q35 -accel "$accel" -m "$memory" \
-            -drive "format=raw,file=$image,snapshot=on" \
-            -nic none -no-reboot -display none -monitor none -serial stdio \
-            -device isa-debug-exit,iobase=0xf4,iosize=0x04 "${options[@]}"
-    }
-    local pid=$guest_PID
-    trap 'kill "$pid" 2>/dev/null || :; wait "$pid" 2>/dev/null || :' EXIT
-    exec {out}<&"${guest[0]}" {in}>&"${guest[1]}"
-    while IFS= read -r line <&"$out"; do
-        printf '%s\n' "$line" >>"$serial"
-        if [[ $selection == pending && ${line%$'\r'} == "$offer" ]]; then
-            send_selection "$visit_label" >&"$in"
-            selection=sent
-        elif [[ $selection == sent && ${line%$'\r'} == "$selected" ]]; then
-            selection=confirmed
-        elif [[ $sent == 0 && $line == *'"event":"kernel.ny_vessel.ready"'* ]]; then
-            if [[ $selection != single && $selection != confirmed ]]; then
-                echo "Missing selection acknowledgment for $profile" >&2
-                exit 1
-            fi
-            send_image "$refusal" "$application" >&"$in"
-            sent=1
-        elif [[ $sent == 1 && ${line%$'\r'} == "$accepted" ]]; then
-            if (( live )); then
-                printf '%b%s' "\\$(printf '%03o' "$((128 + ${#key}))")" "$key" >&"$in"
-                sent=2
-                continue
-            fi
-            case $refusal in
-                ny_vessel_peer_input_length) printf '\x21' >&"$in" ;;
-                # A valid first chunk cannot admit a malformed second one.
-                ny_vessel_peer_input_not_printable) printf '\x11ABCDEFGHIJKLMNOP\n' >&"$in" ;;
-                ny_vessel_peer_input_failed) printf '\x11ABCDEFGHIJKLMNOP' >&"$in" ;;
-                '')
-                    if [[ $profile == rot13 ]]; then
-                        printf '%b' "\\$(printf '%03o' "${#key}")" >&"$in"
-                    fi
-                    printf '%s' "$key" >&"$in" ;;
-                *) echo "Unexpected admission for $refusal" >&2; exit 1 ;;
-            esac
-            sent=2
-        elif [[ $live == 1 && $line == *'kernel.ny_vessel.peer.waiting'* ]]; then
-            continue_filter "${line%$'\r'}"
-            sent=3
-        fi
-    done
+    local pid in out
+    start_peer_guest
+    exchange_peer NYS1
     wait "$pid" || rc=$?
     trap - EXIT
+    if [[ $accel == tcg ]]; then
+        executed_blocks "$trace" >"blocks-$visit_label.log"
+        trace=blocks-$visit_label.log
+    fi
     if [[ -n $refusal ]]; then
         # An invalid continuation must preserve the first write and
         # complete teardown. Earlier refusals must prevent peer entry.
@@ -325,22 +369,5 @@ boot_profile() (
             verify_planned_visits "$refusal" "$deliveries"
         fi
     fi
-    # Display the verified guest values, independently of the test inputs.
-    local echo_byte actual_exit echo_char output_hex output
-    actual_exit=$(sed -n '/"run":"peering"/s/.*"code":\([0-9]*\).*/\1/p' "$serial")
-    if [[ $profile == rot13 ]]; then
-        # The verifier checked each write separately. Reassemble stdout in commit order.
-        output_hex=$(sed -n '/"event":"kernel.ny_vessel.peer.committed"/s/.*"output_hex":"\([0-9a-f]*\)".*/\1/p' "$serial" | tr -d '\n')
-        [[ $output_hex =~ ^([0-9a-f]{2}){1,32}$ && $actual_exit == 0 ]]
-        printf -v output '%b' "$(printf '%s' "$output_hex" | sed 's/../\\x&/g')"
-        [[ $output == "$expected" ]]
-        printf '%s' "$output" >"stdout-$visit_label.bin"
-        if (( input_error )); then exit 2; fi
-        printf 'ROT13 (%s %s) printed %s and exited %d\n' "$accel" "$memory" "$output" "$actual_exit" | tee -a results.txt
-        exit 0
-    fi
-    echo_byte=$(sed -n '/"event":"kernel.ny_vessel.peer.committed"/s/.*"output_byte":\([0-9]*\).*/\1/p' "$serial")
-    [[ $echo_byte == "$input" && $actual_exit == "$expected" ]]
-    printf -v echo_char '%b' "\\$(printf '%03o' "$echo_byte")"
-    printf 'GetKey (%s %s) echoed %q and exited %d\n' "$accel" "$memory" "$echo_char" "$actual_exit" | tee -a results.txt
+    report_peer
 )

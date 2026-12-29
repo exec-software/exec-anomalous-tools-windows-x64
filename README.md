@@ -1,7 +1,8 @@
 # Windows x64 on Anomalous
 
 Anomalous runs two published [LTR Data command-line utilities](https://www.ltr-data.se/opencode.html/#CmdUtils)
-from one opt-in disk. GetKey echoes one key and sets an exit code.
+in either order during one boot of an opt-in disk. GetKey echoes one key
+and sets an exit code.
 ROT13 changes text in a writable buffer and reads again until EOF.
 Both run the publisher's original x64 instructions in a supervised
 user task. The guest needs no Windows installation or Wine. Separate
@@ -44,7 +45,7 @@ buffered or 1–16 bytes live followed by at most that many more.
 After `boot.ready` the guest requests a selection on COM1. The driver
 sends `NYS1` followed by byte 1 for GetKey or 2 for ROT13. The guest
 confirms the profile before the driver offers the file. A selection
-fixes the layout, digest and input rules for the whole boot. The
+fixes the layout, digest and input rules for that launch. The
 executable cannot change the choice. Neither release is stored on disk.
 
 Run `./djinn run -- windows-x64-selectable-smoke` for both programs,
@@ -67,6 +68,43 @@ cargo xtask verify-ny-selected-live-filter-peer-transcript "$image/rot13/serial-
 For replay, set `image` to the **smoke** evidence directory. A build
 without a launch has no serial transcripts. The single-profile commands
 below remain available and retain their original wire format.
+
+## Run two programs without rebooting
+
+Use a selectable image built with this revision. Supply the original
+GetKey and ROT13 executables in that order, followed by two mode and
+text pairs. Each mode is `getkey`, `rot13` or `live`. Both files are
+checked locally even if the same program runs twice.
+
+```sh
+./djinn run -- windows-x64-pair "$image" /path/to/getkey.exe /path/to/rot13.exe getkey A rot13 'Hello, Ny!'
+./djinn run -- windows-x64-pair "$image" /path/to/getkey.exe /path/to/rot13.exe live 'Hello, ' getkey Z
+```
+
+In the first command GetKey echoes `A` and exits 97. Anomalous retires
+both tasks, clears their storage and checks the original free frame
+count before asking for a second selection. ROT13 prints `Uryyb, Al!`
+and exits zero. In the second command, enter `Ny!` after the first ROT13
+write. The next GetKey echoes `Z` and exits 122. The driver reports
+both final results after verifying the complete transcript.
+
+The opening selection uses `NYP1` and the same one-byte identifier.
+Only after `kernel.ny_vessel.next` may the host send `NYN1` and the
+second identifier. Each request has a separate acknowledgment,
+executable transfer, planner, memory layout and application input.
+There is no third launch. A failed request ends the test.
+
+Run `./djinn run -- windows-x64-pair-smoke` for both orders, repeated
+programs, live input and refusals. The same environment variables as
+the single-launch test select local executables. The evidence directory
+holds a raw serial log and execution trace for each boot. To check a
+result offline, pass the mode, initial input and live reply for each
+launch. Use an empty reply for buffered input, GetKey or live EOF.
+
+```sh
+cargo xtask verify-ny-pair-transcript "$evidence/serial-tcg-96M-key-filter.log" getkey A '' rot13 'Hello, Ny!' ''
+cargo xtask verify-ny-pair-transcript "$evidence/serial-tcg-320M-live-live.log" live 'Hello, ' 'Ny!' live Reset Again
+```
 
 ## Run ROT13
 
@@ -460,3 +498,14 @@ The trace is separate evidence of which code produced the second write.
 [ADR 0258](https://github.com/exec-software/exec-anomalous/blob/bf6f6efb24af3ba1030d6426e3b54ba278bbeab0/docs/adr/0258-exercise-windows-x64-console-imports.md)
 defines the boundary. The [qualification log](https://github.com/exec-software/exec-anomalous/blob/bf6f6efb24af3ba1030d6426e3b54ba278bbeab0/notebook/Development/2026-12-27%20Windows%20x64%20Console.md)
 records the tested versions and results.
+
+## Reading TCG traces
+
+The `execution-*.log` files preserve QEMU's original output. A translation
+block can appear twice if QEMU stops before executing it and retries.
+The driver accounts for one visit only when an explicit stop identifies
+the same host block and guest address and the entire trace line repeats.
+Unmarked repeats still count. In a paired run the driver splits the
+result after the first peer and its speaking task have both exited.
+It checks the two parts against the corresponding symbol tables because
+the planners and programs reuse virtual addresses.
