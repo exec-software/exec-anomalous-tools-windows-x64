@@ -18,6 +18,7 @@ revision in an assembled Anomalous checkout from this unit’s directory.
 ../../djinn run -- windows-x64-getkey-smoke
 ../../djinn run -- windows-x64-rot13-smoke
 ../../djinn run -- windows-x64-rot13-live-smoke
+../../djinn run -- windows-x64-selectable-smoke
 ```
 
 ## Package the source
@@ -25,9 +26,8 @@ revision in an assembled Anomalous checkout from this unit’s directory.
 Use the [Execute Starter Kit](https://github.com/exec-software/exec/blob/b1544f1ca078d34c90cca51ac9e07c5f2b9795e1/docs/projects.md)
 with `KIT` set to its absolute checkout path. Inspection, checking and
 source packaging work in a standalone clone. The build and test recipes
-use the first two commands above. The optional Wine reference checks all three portable clients. The three
-additional smoke tests exercise
-the published programs as described in the [Windows guide](README.md).
+use the first two commands above. The optional Wine reference checks all three portable clients. The four
+additional smoke tests exercise the published programs as described in the [Windows guide](README.md).
 
 ```sh
 "$KIT/.execute/djinn.an" inspect --project "$PWD"

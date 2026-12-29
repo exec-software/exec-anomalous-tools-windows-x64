@@ -1,16 +1,72 @@
 # Windows x64 on Anomalous
 
 Anomalous runs two published [LTR Data command-line utilities](https://www.ltr-data.se/opencode.html/#CmdUtils)
-in separate opt-in images. GetKey echoes one key and sets an exit code.
+from one opt-in disk. GetKey echoes one key and sets an exit code.
 ROT13 changes text in a writable buffer and reads again until EOF.
 Both run the publisher's original x64 instructions in a supervised
-user task. Neither image needs Windows or Wine in the guest. Separate
+user task. The guest needs no Windows installation or Wine. Separate
 [compiled console clients](#windows-console-handles) test independent
 stdout and stderr lifetimes in a Ny vessel.
 
 This source package mounts at `tools/windows-x64` in the [Anomalous workspace](https://github.com/exec-software/exec-anomalous/blob/0f24885b31f04b089c41bdd30cc0e3da996faab9/docs/source-units.md).
 Run the commands below from an Anomalous checkout that pins this revision.
 See [package instructions](package.md) for the standalone project.
+
+## Choose a program after boot
+
+Build one disk with a single Anomalous kernel, two Ny planners and
+two empty templates. On x86-64 Linux use the freestanding SDK, QEMU,
+Rust, GNU binutils and the pinned Oculus source described below.
+No Windows executable is needed to build the disk.
+
+```sh
+./setup.sh --components
+./djinn run -- windows-x64-selectable-image
+```
+
+Set `image` to the printed directory. Give each launch a local copy of
+the corresponding original LTR Data x64 executable. Launches use the
+host verifier and QEMU without rebuilding the guest or requiring an SDK.
+Each command boots the same disk and starts one program.
+
+```sh
+image=/absolute/path/to/selectable-image-directory
+./djinn run -- windows-x64-selectable-launch "$image" getkey /path/to/getkey.exe A
+./djinn run -- windows-x64-selectable-launch "$image" rot13 /path/to/rot13.exe 'Hello, Ny!'
+./djinn run -- windows-x64-selectable-launch "$image" live /path/to/rot13.exe 'Hello, '
+```
+
+GetKey echoes `A` and exits 97. ROT13 prints `Uryyb, Al!` and exits 0.
+For the live launch, wait for `Uryyb, ` and type `Ny!` followed by Enter.
+GetKey accepts one printable ASCII byte. ROT13 accepts 1–32 bytes
+buffered or 1–16 bytes live followed by at most that many more.
+
+After `boot.ready` the guest requests a selection on COM1. The driver
+sends `NYS1` followed by byte 1 for GetKey or 2 for ROT13. The guest
+confirms the profile before the driver offers the file. A selection
+fixes the layout, digest and input rules for the whole boot. The
+executable cannot change the choice. Neither release is stored on disk.
+
+Run `./djinn run -- windows-x64-selectable-smoke` for both programs,
+including live ROT13. Set `ANOMALOUS_GETKEY_EXE` and
+`ANOMALOUS_ROT13_EXE` to use local files. Otherwise the driver obtains
+the same pinned archives as the dedicated tests. The test checks six
+successful boots and 26 refusals, including wrong selections, truncated
+requests and both files offered to the opposite profile. The build checks
+all five linked ranges per program and records one disk digest in
+`verified.sha256`. Look under `getkey` and `rot13` for individual logs.
+The three selection-aware replay commands require both selection records
+immediately after `boot.ready` and then enforce the original transcript.
+
+```sh
+cargo xtask verify-ny-selected-sectioned-peer-transcript "$image/getkey/serial-tcg-96M-65.log" 65 97
+cargo xtask verify-ny-selected-filter-peer-transcript "$image/rot13/serial-tcg-96M-41.log" A N
+cargo xtask verify-ny-selected-live-filter-peer-transcript "$image/rot13/serial-tcg-96M-live-48656c6c6f2c20.log" 'Hello, ' 'Ny!' 'Uryyb, Al!'
+```
+
+For replay, set `image` to the **smoke** evidence directory. A build
+without a launch has no serial transcripts. The single-profile commands
+below remain available and retain their original wire format.
 
 ## Run ROT13
 
@@ -231,10 +287,10 @@ cargo xtask verify-ny-sectioned-peer-transcript /absolute/path/to/serial-tcg-96M
 
 GetKey and ROT13 share [one Ny implementation](plan/placement.ny) for
 validating the file, resolving imports and planning seven transfers.
-Each build compiles it with either the [GetKey profile](plan/getkey.ny)
-or the [ROT13 profile](plan/rot13.ny). Only the selected profile is
-present on a disk. Its executable digest, native bindings, placement
-policy and empty template belong to that disk.
+The [GetKey profile](plan/getkey.ny) and [ROT13 profile](plan/rot13.ny)
+compile separately. Each includes its own executable digest, native
+bindings, placement policy and empty template. The selectable disk
+carries both sets. Only the requested set reaches a user task.
 
 | Profile | Code bytes | Read-only bytes | Writable zero-fill | Fourth binding |
 | --- | ---: | ---: | ---: | --- |
@@ -246,7 +302,8 @@ the entire layout and both 64-bit thunk tables before emitting any span.
 The receiver separately checks its compiled policy and the file digest.
 A file cannot choose a different profile.
 
-For GetKey, look for these events in a successful 51-record serial log.
+For GetKey, look for these events in a successful 51-record serial log
+(53 records with the selection exchange).
 
 1. `kernel.ny_vessel.ready` tells the driver to send the complete 9,864-byte
    file over COM1. The kernel checks the header, length and trailer.

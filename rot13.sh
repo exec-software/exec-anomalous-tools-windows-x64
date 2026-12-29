@@ -36,19 +36,7 @@ if [[ $mode == image ]]; then
     exit 0
 fi
 
-if [[ -n ${ANOMALOUS_ROT13_EXE:-} ]]; then
-    test -f "$ANOMALOUS_ROT13_EXE"
-    head -c 9865 -- "$ANOMALOUS_ROT13_EXE" >"$run/rot13.exe"
-    cd "$run"
-else
-    cd "$run"
-    curl -fsS --proto '=https' --max-time 45 --max-filesize 2172956 \
-        https://static.ltr-data.se/files/win64/exefiles.zip -o exefiles.zip
-    echo '36744cdec89c29b59c15b09ac78da8733064ce05194cd5da6f478bfd7393ef0a  exefiles.zip' | sha256sum -c -
-    unzip -p exefiles.zip rot13.exe >rot13.exe
-fi
-echo "$pin  rot13.exe" >rot13.sha256
-sha256sum -c rot13.sha256
+acquire_release "${ANOMALOUS_ROT13_EXE:-}"
 
 if [[ $mode == run || $mode == launch || $mode == live || $mode == live-launch ]]; then
     prepare_disk

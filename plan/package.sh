@@ -71,7 +71,7 @@ build_planned_peer() (
 # itself is temporary. Its offsets and hashes remain in the run directory.
 verify_plan_carrier() (
     cd "$source_root/build"
-    nm -n kernel.elf | awk '$3 ~ /^(kernel_rodata_(start|end)|x86_64_ny_plan_)/' >ny-plan/symbols.txt
+    nm -n kernel.elf | awk '$3 ~ /^(kernel_rodata_(start|end)|x86_64_ny_(plan_|key_|vessel_(header|payload)_))/' >ny-plan/symbols.txt
     objcopy -O binary -j .rodata kernel.elf ny-plan/rodata.bin
     cd ny-plan
     local base start end digest exit_slot actual
@@ -175,6 +175,7 @@ verify_planned_peer() {
 verify_planned_visits() (
     local first last start submit name spans=7
     case ${1:-} in
+        ny_plan_selection_invalid|ny_plan_selection_failed|\
         ny_plan_frame_invalid|ny_plan_length_invalid|ny_plan_trailer_invalid|ny_plan_transfer_failed)
             # A framing failure must precede all activity in the user window.
             [[ -f $trace && ! -s $trace ]] || { echo 'Expected an empty user trace' >&2; exit 1; }
@@ -231,6 +232,7 @@ verify_planned_visits() (
 # placement, full-width thunks, name resolution, policy and file identity.
 verify_plan_refusals() (
     cd "$run"
+    local boot=${1:-boot_peer}
     local reason table variant lookup=1632 name=0x6a0 expected=97
     if [[ $profile == rot13 ]]; then
         lookup=1648
@@ -263,14 +265,14 @@ verify_plan_refusals() (
                 # Change the first code byte, leaving the entire plan intact.
                 printf '\0' | dd of="$variant" bs=1 seek=1024 conv=notrunc status=none ;;
         esac
-        boot_peer A "$expected" 96M tcg "$reason" "$variant"
+        "$boot" A "$expected" 96M tcg "$reason" "$variant"
     done
     # Both profiles put the second section header at file offset 512.
     # Moving .rdata onto the code RVA must fail before the first span.
     variant=$run/plan/ny_plan_declined_rdata.bin
     cp "$profile.exe" "$variant"
     printf '\x00\x10\x00\x00' | dd of="$variant" bs=1 seek=524 conv=notrunc status=none
-    boot_peer A "$expected" 96M tcg ny_plan_declined "$variant" ny_plan_declined_rdata
+    "$boot" A "$expected" 96M tcg ny_plan_declined "$variant" ny_plan_declined_rdata
 
     # Both tables still agree. The name RVA itself must fit a DWORD.
     variant=$run/plan/ny_plan_declined_thunk.bin
@@ -278,12 +280,12 @@ verify_plan_refusals() (
     for table in 1536 "$lookup"; do
         printf '\x80' | dd of="$variant" bs=1 seek=$((table+7)) conv=notrunc status=none
     done
-    boot_peer A "$expected" 96M tcg ny_plan_declined "$variant" ny_plan_declined_thunk
+    "$boot" A "$expected" 96M tcg ny_plan_declined "$variant" ny_plan_declined_thunk
     sha256sum plan/ny_plan_{declined,declined_rdata,declined_thunk,policy_mismatch,digest_mismatch}.bin \
         >plan/refusal-inputs.sha256
     if [[ $profile == rot13 ]]; then
         for reason in ny_vessel_peer_input_length ny_vessel_peer_input_not_printable ny_vessel_peer_input_failed; do
-            boot_peer A N 96M tcg "$reason"
+            "$boot" A N 96M tcg "$reason"
         done
     fi
 )

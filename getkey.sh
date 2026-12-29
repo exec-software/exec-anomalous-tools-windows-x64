@@ -34,19 +34,7 @@ if [[ $mode == image ]]; then
 fi
 
 sdk=$(cd "${NY_RUNTIME_DIR:?set NY_RUNTIME_DIR to the hosted NIL SDK}" && pwd -P)
-if [[ -n ${ANOMALOUS_GETKEY_EXE:-} ]]; then
-    test -f "$ANOMALOUS_GETKEY_EXE"
-    head -c 9865 -- "$ANOMALOUS_GETKEY_EXE" >"$run/getkey.exe"
-    cd "$run"
-else
-    cd "$run"
-    curl -fsS --proto '=https' --max-time 45 --max-filesize 5645 \
-        https://static.ltr-data.se/files/win64/getkey64.zip -o getkey64.zip
-    echo '29db97aafbd4f61b911ce36864ed70966c558a051cccf0c96653bc72aecfd79c  getkey64.zip' | sha256sum -c -
-    unzip -p getkey64.zip getkey.exe >getkey.exe
-fi
-echo "$pin  getkey.exe" >getkey.sha256
-sha256sum -c getkey.sha256
+acquire_release "${ANOMALOUS_GETKEY_EXE:-}"
 sha256sum "$sdk"/{nilcompiler,nilinterpreter} >>toolchain.txt
 "$sdk/nilcompiler" --quiet --no-bundle -I "$sdk/nilstd" -o getkey.nil "$src/getkey.ny"
 inspect=("$sdk/nilinterpreter" --no-ai --strict-bounds --memory-mode=safe "$run/getkey.nil" --)

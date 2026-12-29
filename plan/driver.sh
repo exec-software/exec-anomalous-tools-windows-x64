@@ -3,6 +3,36 @@
 source "$src/vessel.sh"
 source "$src/plan/package.sh"
 
+# Read a local path before changing directory, or unpack just the reviewed
+# member of the publisher archive. Both paths verify the same release pin.
+# Leave the caller in its private evidence directory.
+acquire_release() {
+    local file=$1 archive archive_pin limit
+    if [[ -n $file ]]; then
+        [[ -f $file ]]
+        head -c 9865 -- "$file" >"$run/$profile.exe"
+        cd "$run"
+    else
+        case $profile in
+            getkey)
+                archive=getkey64.zip
+                archive_pin=29db97aafbd4f61b911ce36864ed70966c558a051cccf0c96653bc72aecfd79c
+                limit=5645 ;;
+            rot13)
+                archive=exefiles.zip
+                archive_pin=36744cdec89c29b59c15b09ac78da8733064ce05194cd5da6f478bfd7393ef0a
+                limit=2172956 ;;
+        esac
+        cd "$run"
+        curl -fsS --proto '=https' --max-time 45 --max-filesize "$limit" \
+            "https://static.ltr-data.se/files/win64/$archive" -o "$archive"
+        echo "$archive_pin  $archive" | sha256sum -c -
+        unzip -p "$archive" "$profile.exe" >"$profile.exe"
+    fi
+    echo "$pin  $profile.exe" >"$profile.sha256"
+    sha256sum -c "$profile.sha256"
+}
+
 # The loader build is independent of the publisher file and hosted SDK.
 seal_image() {
     prepare_vessel
@@ -129,7 +159,34 @@ continue_filter() {
     esac
 }
 
-boot_peer() (
+# NYS1 chooses one fixed artifact set before the ordinary NYI1 transfer.
+# Only the selectable test disk requests this exchange.
+send_selection() {
+    case $1 in
+        ny_plan_selection_invalid_version) printf 'NYS2\x01' ;;
+        ny_plan_selection_invalid_id) printf 'NYS1\x03' ;;
+        ny_plan_selection_failed) printf 'NYS1' ;;
+        *)
+            case $profile in
+                getkey) printf 'NYS1\x01' ;;
+                rot13) printf 'NYS1\x02' ;;
+            esac ;;
+    esac
+}
+
+# Keep the mode separate from the first application input, which may
+# itself be any printable string within the profile's length limit.
+boot_peer() {
+    boot_profile single "$@"
+}
+
+boot_selected_peer() {
+    boot_profile pending "$@"
+}
+
+boot_profile() (
+    local selection=$1
+    shift
     local key=$1 expected=$2 memory=$3 accel=$4 input rc=0 sent=0
     local live=0 second= input_error=0 deliveries=1
     local label reference=65 verifier=verify-ny-sectioned-peer-transcript
@@ -151,6 +208,12 @@ boot_peer() (
         label=$input
     fi
     local refusal=${5:-} application=${6:-$profile.exe} image=ny-vessel-test.img
+    local offer='{"schema":1,"event":"kernel.ny_vessel.select","level":"info","protocol":"NYS1","profiles":2}'
+    local selected='{"schema":1,"event":"kernel.ny_vessel.selected","level":"info","profile":"'"$profile"'"}'
+    if [[ $selection == pending ]]; then
+        image=../ny-vessel-test.img
+        verifier=${verifier/verify-ny-/verify-ny-selected-}
+    fi
     local accepted='{"schema":1,"event":"kernel.ny_vessel.image.accepted","level":"info","transport":"com1","input_bytes":9864,"sha256":"'"$pin"'"}'
     local visit_label=$accel-$memory-$label
     if [[ -n $refusal ]]; then
@@ -175,11 +238,20 @@ boot_peer() (
             -device isa-debug-exit,iobase=0xf4,iosize=0x04 "${options[@]}"
     }
     local pid=$guest_PID
-    if (( live )); then trap 'kill "$pid" 2>/dev/null || :; wait "$pid" 2>/dev/null || :' EXIT; fi
+    trap 'kill "$pid" 2>/dev/null || :; wait "$pid" 2>/dev/null || :' EXIT
     exec {out}<&"${guest[0]}" {in}>&"${guest[1]}"
     while IFS= read -r line <&"$out"; do
         printf '%s\n' "$line" >>"$serial"
-        if [[ $sent == 0 && $line == *'"event":"kernel.ny_vessel.ready"'* ]]; then
+        if [[ $selection == pending && ${line%$'\r'} == "$offer" ]]; then
+            send_selection "$visit_label" >&"$in"
+            selection=sent
+        elif [[ $selection == sent && ${line%$'\r'} == "$selected" ]]; then
+            selection=confirmed
+        elif [[ $sent == 0 && $line == *'"event":"kernel.ny_vessel.ready"'* ]]; then
+            if [[ $selection != single && $selection != confirmed ]]; then
+                echo "Missing selection acknowledgment for $profile" >&2
+                exit 1
+            fi
             send_image "$refusal" "$application" >&"$in"
             sent=1
         elif [[ $sent == 1 && ${line%$'\r'} == "$accepted" ]]; then
@@ -207,12 +279,16 @@ boot_peer() (
         fi
     done
     wait "$pid" || rc=$?
-    if (( live )); then trap - EXIT; fi
+    trap - EXIT
     if [[ -n $refusal ]]; then
         # An invalid continuation must preserve the first write and
         # complete teardown. Earlier refusals must prevent peer entry.
         local stop=ready frames=1
-        if (( live )); then
+        if [[ $refusal == ny_plan_selection_* ]]; then
+            [[ $selection == sent ]]
+            stop=select
+            frames=0
+        elif (( live )); then
             stop=released
             frames=3
         elif [[ $refusal == ny_vessel_peer_input_* ]]; then
