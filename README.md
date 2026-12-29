@@ -1,8 +1,9 @@
 # Windows x64 on Anomalous
 
 Anomalous runs two published [LTR Data command-line utilities](https://www.ltr-data.se/opencode.html/#CmdUtils)
-in either order during one boot of an opt-in disk. GetKey echoes one key
-and sets an exit code.
+in either order during one boot of an opt-in disk. A separate recovery
+mode lets the guest refuse a file and ask for a fresh selection before
+any application runs. GetKey echoes one key and sets an exit code.
 ROT13 changes text in a writable buffer and reads again until EOF.
 Both run the publisher's original x64 instructions in a supervised
 user task. The guest needs no Windows installation or Wine. Separate
@@ -104,6 +105,45 @@ launch. Use an empty reply for buffered input, GetKey or live EOF.
 ```sh
 cargo xtask verify-ny-pair-transcript "$evidence/serial-tcg-96M-key-filter.log" getkey A '' rot13 'Hello, Ny!' ''
 cargo xtask verify-ny-pair-transcript "$evidence/serial-tcg-320M-live-live.log" live 'Hello, ' 'Ny!' live Reset Again
+```
+
+## Replace a rejected executable without rebooting
+
+Use the same selectable disk and both local x64 releases. Choose which
+profile should refuse the first file, then choose the replacement mode
+and its input. The driver checks both originals and deliberately sends
+the other program to the first profile. Each command uses one boot.
+
+```sh
+./djinn run -- windows-x64-recover "$image" /path/to/getkey.exe /path/to/rot13.exe getkey rot13 'Hello, Ny!'
+./djinn run -- windows-x64-recover "$image" /path/to/getkey.exe /path/to/rot13.exe rot13 getkey Z
+```
+
+In the first example, the GetKey planner refuses ROT13. The guest
+releases the planner and the entire file buffer, checks that free frames
+match the boot count and reports `kernel.ny_vessel.image.refused`.
+The driver checks that record and waits for `kernel.ny_vessel.retry`
+before selecting ROT13 and sending the file again. The only application
+to run prints `Uryyb, Al!` and exits zero. The second example runs GetKey
+after a ROT13 refusal. GetKey echoes `Z` and exits 122. The replacement
+can also use `live` with the same input limits as a single launch.
+
+The first request is `NYR1` followed by the profile byte. A valid file
+runs immediately. Only a clean planner decline, a placement mismatch or
+a digest mismatch permits one new `NYN1` selection. Transfer errors,
+incomplete cleanup or a second refusal end the test. The single and
+paired modes retain their original failure behavior.
+
+Run `./djinn run -- windows-x64-recover-smoke` for six recoveries,
+a valid first offer and eight terminal refusals. The placement and digest
+cases modify disposable copies. Each TCG trace checks the planner visits
+and rules out application entry on a rejected attempt. Set `evidence`
+to the printed directory to check a successful recovery offline. The
+last argument is the live reply, empty for buffered input or EOF.
+
+```sh
+cargo xtask verify-ny-recovery-transcript "$evidence/serial-tcg-96M-key-filter.log" getkey ny_plan_declined rot13 'Hello, Ny!' ''
+cargo xtask verify-ny-recovery-transcript "$evidence/serial-tcg-320M-live.log" getkey ny_plan_digest_mismatch live 'Hello, ' 'Ny!'
 ```
 
 ## Run ROT13

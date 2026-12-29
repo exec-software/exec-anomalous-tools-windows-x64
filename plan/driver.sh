@@ -77,7 +77,11 @@ send_image() {
     printf 'NYI1\x88\x26\0\0'
     if [[ $1 == ny_plan_transfer_failed ]]; then head -c 200 -- "$2"; return; fi
     cat -- "$2"
-    if [[ $1 == ny_plan_trailer_invalid ]]; then printf 'END2'; else printf 'END1'; fi
+    case ${3:-}/$1 in
+        */ny_plan_trailer_invalid) printf 'END2' ;;
+        NYR1/ny_plan_selection_early) printf 'END1NYN1\x02' ;;
+        *) printf 'END1' ;;
+    esac
 }
 
 # Independent host expectation. Only input bytes are sent to the guest.
@@ -174,7 +178,7 @@ send_selection() {
     esac
 }
 
-# Both the single-launch and paired drivers own one QEMU process. Its
+# Each session owns a single QEMU process. Its
 # descriptors stay open across all exchanges until the terminal status.
 start_peer_guest() {
     local options=()
@@ -198,8 +202,8 @@ start_peer_guest() {
     exec {out}<&"${guest[0]}" {in}>&"${guest[1]}"
 }
 
-# Stop at the second prompt only for a paired boot. Keep every serial
-# line, including the handoff, in the original uninterrupted transcript.
+# Keep the full transcript across exchanges. A pair resumes after task
+# retirement. Recovery resumes only after a verified image refusal.
 exchange_peer() {
     local protocol=$1 line
     local offer='{"schema":1,"event":"kernel.ny_vessel.select","level":"info","protocol":"NYS1","profiles":2}'
@@ -207,7 +211,15 @@ exchange_peer() {
     local accepted='{"schema":1,"event":"kernel.ny_vessel.image.accepted","level":"info","transport":"com1","input_bytes":9864,"sha256":"'"$pin"'"}'
     while IFS= read -r line <&"$out"; do
         printf '%s\n' "$line" >>"$serial"
-        if [[ $protocol == NYP1 && ${line%$'\r'} == "$next_prompt" ]]; then
+        if [[ $protocol == NYR1 && $line == *'"event":"kernel.ny_vessel.image.refused"'* ]]; then
+            [[ $selection == confirmed && $sent == 1 && -n $first_reason ]]
+            require_recovery_record "${line%$'\r'}"
+            selection=refused
+        elif [[ $protocol == NYR1 && ${line%$'\r'} == "$retry_prompt" ]]; then
+            [[ $selection == refused ]] || { echo 'Premature retry prompt' >&2; exit 1; }
+            selection=retry
+            return
+        elif [[ $protocol == NYP1 && ${line%$'\r'} == "$next_prompt" ]]; then
             [[ $sent == $((2 + live)) ]] || { echo 'Premature second prompt' >&2; exit 1; }
             selection=next
             return
@@ -221,9 +233,13 @@ exchange_peer() {
                 echo "Missing selection acknowledgment for $profile" >&2
                 exit 1
             fi
-            send_image "$refusal" "$application" >&"$in"
+            send_image "$refusal" "$application" "$protocol" >&"$in"
             sent=1
         elif [[ $sent == 1 && ${line%$'\r'} == "$accepted" ]]; then
+            if [[ $protocol == NYR1 && -n $first_reason ]]; then
+                echo 'Unexpected admission of the first offer' >&2
+                exit 1
+            fi
             if (( live )); then
                 printf '%b%s' "\\$(printf '%03o' "$((128 + ${#key}))")" "$key" >&"$in"
                 sent=2
@@ -248,6 +264,11 @@ exchange_peer() {
             sent=3
         fi
     done
+    if [[ -n $line ]]; then
+        printf '%s' "$line" >>"$serial"
+        echo "Truncated guest serial record in $serial" >&2
+        exit 1
+    fi
 }
 
 report_peer() {

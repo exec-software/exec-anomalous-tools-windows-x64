@@ -19,11 +19,16 @@ validate_input() {
 
 mode=${1:-}
 case $mode in
-    image|smoke|pair-smoke) [[ $# == 1 ]] || exit 2 ;;
-    pair)
-        [[ $# == 8 ]] || exit 2
-        validate_input "$5" "$6"
-        validate_input "$7" "$8"
+    image|smoke|pair-smoke|recover-smoke) [[ $# == 1 ]] || exit 2 ;;
+    pair|recover)
+        if [[ $mode == pair ]]; then
+            [[ $# == 8 ]] || exit 2
+            validate_input "$5" "$6"
+            validate_input "$7" "$8"
+        else
+            [[ $# == 7 && ( $5 == getkey || $5 == rot13 ) ]] || exit 2
+            validate_input "$6" "$7"
+        fi
         [[ -d $2 && -f $3 && -f $4 ]] || { echo 'Expected an image directory and both executable files.' >&2; exit 2; }
         bundle=$(realpath -e -- "$2")
         key_file=$(realpath -e -- "$3")
@@ -37,7 +42,7 @@ case $mode in
         [[ -d $2 && -f $4 ]] || { echo 'Expected an image directory and an executable file.' >&2; exit 2; }
         bundle=$(realpath -e -- "$2")
         file=$(realpath -e -- "$4") ;;
-    *) echo 'usage: selectable.sh image|smoke|pair-smoke | launch IMAGE_DIR getkey|rot13|live EXE TEXT | pair IMAGE_DIR GETKEY_EXE ROT13_EXE MODE1 TEXT1 MODE2 TEXT2' >&2; exit 2 ;;
+    *) echo 'usage: selectable.sh image|smoke|pair-smoke|recover-smoke | launch IMAGE_DIR getkey|rot13|live EXE TEXT | pair IMAGE_DIR GETKEY_EXE ROT13_EXE MODE1 TEXT1 MODE2 TEXT2 | recover IMAGE_DIR GETKEY_EXE ROT13_EXE FIRST_PROFILE MODE TEXT' >&2; exit 2 ;;
 esac
 
 root=$(cd "$(dirname "$0")/../.." && pwd -P)
@@ -47,9 +52,9 @@ source "$src/plan/selectable.sh"
 mkdir -p "$root/build/windows-x64"
 run=$(mktemp -d "$root/build/windows-x64/selectable.XXXXXXXX")
 echo "Selectable evidence: $run"
-sha256sum "$src"/{selectable.sh,vessel.sh,plan/{driver,package,selectable,pair,pair_trace}.sh} >"$run/toolchain.txt"
+sha256sum "$src"/{selectable.sh,vessel.sh,plan/{driver,package,selectable,pair,pair_trace,recovery,recovery_trace}.sh} >"$run/toolchain.txt"
 
-if [[ $mode == image || $mode == smoke || $mode == pair-smoke ]]; then
+if [[ $mode == image || $mode == smoke || $mode == *-smoke ]]; then
     seal_selectable_image
     echo "Selectable image directory: $run"
     if [[ $mode == image ]]; then exit 0; fi
@@ -77,10 +82,10 @@ stage_release() (
     acquire_release "$2"
 )
 
-if [[ $mode == pair ]]; then
+if [[ $mode == pair || $mode == recover ]]; then
     stage_release getkey "$key_file"
     stage_release rot13 "$filter_file"
-elif [[ $mode == smoke || $mode == pair-smoke ]]; then
+elif [[ $mode == smoke || $mode == *-smoke ]]; then
     stage_release getkey "${ANOMALOUS_GETKEY_EXE:-}"
     stage_release rot13 "${ANOMALOUS_ROT13_EXE:-}"
 else
@@ -135,7 +140,14 @@ run_profile() (
     sha256sum --status -c "$profile.sha256"
 )
 
-if [[ $mode == pair || $mode == pair-smoke ]]; then
+if [[ $mode == recover || $mode == recover-smoke ]]; then
+    source "$src/plan/recovery.sh"
+    if [[ $mode == recover ]]; then
+        boot_recovery "$5" ny_plan_declined "$6" "$7" 96M tcg recover
+    else
+        smoke_recovery
+    fi
+elif [[ $mode == pair || $mode == pair-smoke ]]; then
     source "$src/plan/pair.sh"
     if [[ $mode == pair ]]; then
         boot_pair "$5" "$6" "$7" "$8" 96M tcg pair
