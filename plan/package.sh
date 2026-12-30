@@ -214,9 +214,10 @@ executed_blocks() {
 verify_planned_visits() (
     local first last start submit name spans=7 read_failed=${3:-0} write_failed=${4:-0} write_short=${5:-0}
     case $read_failed/$write_failed/$write_short in
-        0/0/0) ;;
+        0/0/0) [[ ${2:-} != 3 ]] || exit 1 ;;
         1/0/0) [[ $profile == rot13 && -z ${1:-} && ${2:-} == 1 ]] || exit 1 ;;
-        0/1/0|0/0/1) [[ $profile == rot13 && -z ${1:-} && ${2:-} == 2 ]] || exit 1 ;;
+        0/1/0) [[ $profile == rot13 && -z ${1:-} && ${2:-} == 2 ]] || exit 1 ;;
+        0/0/1) [[ $profile == rot13 && -z ${1:-} && ( ${2:-} == 2 || ${2:-} == 3 ) ]] || exit 1 ;;
         *) echo 'Invalid Windows I/O outcome' >&2; exit 1 ;;
     esac
     case ${1:-} in
@@ -266,6 +267,7 @@ verify_planned_visits() (
         require_visits rot13_read_failed "$read_failed"
         require_visits rot13_write_failed "$write_failed"
         require_visits rot13_write_short "$write_short"
+        require_visits rot13_read_after_short "$((deliveries == 3))"
         require_visits rot13_eof "$((1 - read_failed - write_failed))"
     else
         require_visits getkey_read_file 1

@@ -1,6 +1,6 @@
-# The pinned x64 filter receives one or two chunks before EOF, or one
-# chunk before a supervised read failure. The second write can fail
-# or commit a nonempty prefix before EOF.
+# The pinned x64 filter normally receives one or two chunks before EOF.
+# A supervisor may fail the second read or write, or commit a nonempty
+# prefix and then offer EOF or a third chunk within that smaller count.
 .section .text.ny_vessel_rite,"ax",@progbits
 .p2align 4
 .set rot13_stack_top, anomalous_ny_vessel_entry + 0x8000
@@ -8,8 +8,9 @@
 .set rot13_stdout, 0x000000010000000b
 .set rot13_capacity, 8192
 .set rot13_limit, 16
-.set rot13_read_failure_mode, 3
+.set rot13_read_failure_mode, 4
 .set rot13_short_mode, 0x100
+.set rot13_continue_mode, 0x200
 .global anomalous_ny_vessel_serial_peer_entry
 .type anomalous_ny_vessel_serial_peer_entry, @function
 anomalous_ny_vessel_serial_peer_entry:
@@ -93,7 +94,7 @@ rot13_write_file:
     movzbl rot13_completed(%rip), %eax
     movq anomalous_ny_vessel_mode(%rip), %r11
     cmpq $rot13_read_failure_mode, %r11
-    ja .Lshort_eof
+    ja .Lshort_read
     jne .Lread_count
     cmpl $1, %eax
     je rot13_read_failed
@@ -102,7 +103,16 @@ rot13_write_file:
     # A full 16-byte read can be the last. The ordinary modes count
     # deliveries so even a full final read is followed by EOF.
     cmpq %r11, %rax
-    je rot13_eof
+    jne .Lread_delivery
+    cmpl $3, %eax
+    jne rot13_eof
+    # A third write can be shorter again. Check its returned count
+    # on the final ReadFile before supplying EOF.
+    movl %r8d, %eax
+    cmpq %rax, anomalous_ny_vessel_length(%rip)
+    jne .Lshort_invalid
+    jmp rot13_eof
+.Lread_delivery:
     # Retries request the previous write count, which may be short.
     # Save the DWORD capacity in the caller's Win64 home area.
     movl %r8d, 16(%rsp)
@@ -136,19 +146,25 @@ rot13_read_failed:
     xorl %eax, %eax
     retq
 
-.Lshort_eof:
+.Lshort_read:
     # ROT13 reuses the returned DWORD as its next ReadFile capacity.
-    # Require the program to present the actual committed count.
+    # Require the same positive count in the call, the committed length
+    # and the tagged mode before deciding whether to return EOF.
     cmpl $2, %eax
-    jne .Lvessel_invalid
-    subq $rot13_short_mode, %r11
-    jbe .Lvessel_invalid
-    cmpq $rot13_limit, %r11
-    jae .Lvessel_invalid
-    cmpq %r11, anomalous_ny_vessel_length(%rip)
-    jne .Lvessel_invalid
-    cmpl %r11d, %r8d
+    jne .Lshort_invalid
+    movl %r8d, %eax
+    cmpl $rot13_limit, %eax
+    jae .Lshort_invalid
+    cmpq %rax, anomalous_ny_vessel_length(%rip)
+    jne .Lshort_invalid
+    subq %rax, %r11
+    cmpq $rot13_short_mode, %r11
     je rot13_eof
+    cmpq $rot13_continue_mode, %r11
+    jne .Lshort_invalid
+rot13_read_after_short:
+    jmp .Lread_delivery
+.Lshort_invalid:
     jmp .Lvessel_invalid
 
 rot13_eof:
@@ -243,9 +259,16 @@ rot13_exit_process:
     jmp .Lsecond_ack
 .Lshort_ack:
     callq .Lvessel_ack
-    movq anomalous_ny_vessel_mode(%rip), %rdx
-    subq $rot13_short_mode, %rdx
-    jbe .Lack_invalid
+    # Both tags carry the committed count in the low byte.
+    movq anomalous_ny_vessel_mode(%rip), %rax
+    movzbl %al, %edx
+    testl %edx, %edx
+    jz .Lack_invalid
+    subq %rdx, %rax
+    cmpq $rot13_short_mode, %rax
+    je .Lsecond_ack
+    cmpq $rot13_continue_mode, %rax
+    jne .Lack_invalid
 .Lsecond_ack:
     cmpq $4, rite_reply_sequence(%r15)
     jne .Lack_invalid

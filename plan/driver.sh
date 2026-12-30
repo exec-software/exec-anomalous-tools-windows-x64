@@ -152,9 +152,12 @@ continue_filter() {
         read_failed) printf '\xff' >&"$in"; return ;;
         queued) printf '\xffNYN1\x01' >&"$in"; return ;;
         eof) printf '\0' >&"$in"; return ;;
-        write_failed|write_short|write_control)
+        write_failed|write_short|write_continue|write_control)
             local tag= trailer=
             case $2/$visit_label in
+                write_continue/ny_vessel_peer_input_length_ordinary) printf '\xfc' >&"$in"; return ;;
+                write_continue/ny_vessel_peer_input_early) trailer=$'\x01E' ;;
+                write_continue/*) ;; # A queued selector follows the final answer.
                 write_short/ny_vessel_peer_input_length_ordinary) printf '\xfd' >&"$in"; return ;;
                 write_short/ny_vessel_peer_input_length_zero) printf '\xfd\0\x02' >&"$in"; return ;;
                 write_short/ny_vessel_peer_input_length_equal) printf '\xfd\x02\x02' >&"$in"; return ;;
@@ -172,10 +175,11 @@ continue_filter() {
             deliveries=2
             if [[ $2 == write_failed ]]; then
                 tag=$'\xfe'
-            elif [[ $2 == write_short ]]; then
+            elif [[ $2 == write_short || $2 == write_continue ]]; then
                 # Send the accepted count and the complete second input.
                 # The output device commits only the transformed prefix.
-                printf -v tag '\xfd%b' "\\$(printf '%03o' "$short_count")"
+                if [[ $2 == write_short ]]; then tag=$'\xfd'; else tag=$'\xfc'; fi
+                printf -v tag '%s%b' "$tag" "\\$(printf '%03o' "$short_count")"
                 expected+=$(expected_output "${second:0:short_count}")
             else
                 expected+=$(expected_output "$second")
@@ -199,6 +203,29 @@ continue_filter() {
             fi ;;
         *) echo "Unexpected live refusal $refusal" >&2; exit 1 ;;
     esac
+}
+
+# The third input must remain on the host until the guest has acknowledged
+# the exact committed prefix and advertised the smaller read capacity.
+continue_after_short() {
+    local prefix trailer= committed
+    committed=$(expected_output "${second:0:short_count}")
+    prefix='{"schema":1,"event":"kernel.ny_vessel.peer.waiting","level":"info","sequence":4,"delivery_sequence":2,"capacity":'"$short_count"',"output_hex":"'
+    if [[ $sent != 3 || $1 != "$prefix$(hex_text "$committed")"'"}' ]]; then
+        echo 'Unexpected ROT13 short-write wait record' >&2
+        exit 1
+    fi
+    printf 'ROT13 short write: %s\n' "$committed"
+    case $visit_label in
+        ny_vessel_peer_input_length_zero) printf '\0' >&"$in"; return ;;
+        ny_vessel_peer_input_length) printf '\x02' >&"$in"; return ;;
+        ny_vessel_peer_input_not_printable) printf '\x01\n' >&"$in"; return ;;
+        ny_vessel_peer_input_failed) printf '\x01' >&"$in"; return ;;
+        ny_plan_selection_early) trailer=$'NYN1\x01' ;;
+    esac
+    deliveries=3
+    expected+=$(expected_output "$supplied_next")
+    printf '%b%s%s' "\\$(printf '%03o' "${#supplied_next}")" "$supplied_next" "$trailer" >&"$in"
 }
 
 # Only the selectable disk requests this exchange. The first byte
@@ -297,9 +324,13 @@ exchange_peer() {
                 *) echo "Unexpected admission for $refusal" >&2; exit 1 ;;
             esac
             sent=2
-        elif [[ $live == 1 && $line == *'kernel.ny_vessel.peer.waiting'* ]]; then
-            continue_filter "${line%$'\r'}" "${2:-prompt}"
-            sent=3
+        elif (( live )) && [[ $line == *'kernel.ny_vessel.peer.waiting'* ]]; then
+            if [[ $live == 2 && $sent == 3 ]]; then
+                continue_after_short "${line%$'\r'}"
+            else
+                continue_filter "${line%$'\r'}" "${2:-prompt}"
+            fi
+            sent=$((sent + 1))
         fi
     done
     if [[ -n $line ]]; then
@@ -316,7 +347,9 @@ report_peer() {
     if [[ $profile == rot13 ]]; then
         # The verifier checked each write separately. Reassemble stdout in commit order.
         output_hex=$(sed -nE '/"event":"kernel\.ny_vessel\.peer\.(committed|write_short)"/s/.*"output_hex":"([0-9a-f]*)".*/\1/p' "$serial" | tr -d '\n')
-        [[ $output_hex =~ ^([0-9a-f]{2}){1,32}$ && $actual_exit == "${1:-0}" ]]
+        # A short write can commit 15 bytes after the first 16, then
+        # admit one last read of at most those same 15 bytes.
+        [[ $output_hex =~ ^([0-9a-f]{2}){1,46}$ && $actual_exit == "${1:-0}" ]]
         printf -v output '%b' "$(printf '%s' "$output_hex" | sed 's/../\\x&/g')"
         [[ $output == "$expected" ]]
         printf '%s' "$output" >"stdout-$visit_label.bin"

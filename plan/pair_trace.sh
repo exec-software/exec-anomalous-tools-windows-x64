@@ -28,7 +28,8 @@ verify_pair_visits() (
         ny_plan_selection_invalid|ny_plan_selection_failed|ny_plan_selection_early|\
         ny_plan_frame_invalid|ny_plan_length_invalid|\
         ny_plan_trailer_invalid|ny_plan_transfer_failed|\
-        ny_vessel_peer_input_not_printable|ny_vessel_peer_input_length|ny_vessel_peer_input_failed)
+        ny_vessel_peer_input_not_printable|ny_vessel_peer_input_length|ny_vessel_peer_input_failed|\
+        ny_vessel_peer_input_early)
             starts=2 ;;
         ny_plan_declined|ny_plan_policy_mismatch|ny_plan_digest_mismatch) starts=3 ;;
         *) echo "Unexpected pair refusal: $refusal" >&2; exit 1 ;;

@@ -8,7 +8,8 @@ ROT13 changes text in a writable buffer and reads again until EOF.
 After a [failed read](#launch-another-program-after-a-failed-read) or
 [failed write](#launch-another-program-after-a-failed-write), ROT13
 exits 1 and the guest can launch a fresh program. A [short write](#return-a-short-write)
-reports a successful prefix and lets ROT13 read again before exiting 0.
+reports a successful prefix. ROT13 can [process another chunk](#read-after-a-short-write)
+within the reduced read capacity before exiting 0.
 Both run the publisher's original x64 instructions in a supervised
 user task. The guest needs no Windows installation or Wine. Separate
 [compiled console clients](#windows-console-handles) test independent
@@ -262,6 +263,42 @@ Pass an empty string for GetKey, buffered input or EOF.
 ```sh
 ./djinn run -- windows-x64-short-write-smoke
 cargo xtask verify-ny-short-write-transcript "$evidence/serial-tcg-96M-key.log" AB CD 1 getkey Z ''
+```
+
+## Read after a short write
+
+Use the same input and count rules as [the short write](#return-a-short-write).
+Insert one more printable ASCII argument after the count. Its length
+must be between 1 and the number of bytes committed. Use a selectable
+disk built with this revision.
+
+```sh
+./djinn run -- windows-x64-short-continue "$image" /path/to/getkey.exe /path/to/rot13.exe AB CD 1 E getkey Z
+./djinn run -- windows-x64-short-continue "$image" /path/to/getkey.exe /path/to/rot13.exe 'Hello, ' 'Ny!' 2 '?' live Reset
+```
+
+In the first example, ROT13 prints `NO` and attempts `PQ`. The guest
+accepts `P` and asks for one more byte. Only then does the driver
+send `E`. ROT13 prints `R`, observes EOF and exits 0. Its complete
+output is `NOPR`. GetKey echoes `Z` and exits 122. The second example
+prints `Uryyb, Al?` and starts a fresh filter with a five-byte input.
+The driver reserves stdin for that second program.
+
+The first supervised `NYF1` prompt accepts `0xfc` with the same count,
+length and full reply as `0xfd`. The second prompt reports the committed
+prefix alone. Answer with one length byte and exactly that many bytes.
+Queued, missing, empty, oversized and nonprintable responses end the
+session after cleanup. A successful run checks the application's next
+read capacity twice, first against the prefix and then against the
+final write, which can be shorter again.
+
+The smoke test covers four continuations, an immediate EOF control
+and ten refused sessions. Set `evidence` to its printed directory.
+The last replay argument describes the second program's own live reply.
+
+```sh
+./djinn run -- windows-x64-short-continue-smoke
+cargo xtask verify-ny-short-continue-transcript "$evidence/serial-tcg-96M-key.log" AB CD 1 E getkey Z ''
 ```
 
 ## Run ROT13
