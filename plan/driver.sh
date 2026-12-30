@@ -145,12 +145,31 @@ continue_filter() {
     hex=${message#"$prefix"}
     printf -v preview '%b' "$(printf '%s' "${hex:0:capacity*2}" | sed 's/../\\x&/g')"
     printf 'ROT13 first write: %s\n' "$preview"
-    # The supervised test can close its first input with an explicit
-    # device error. The second program still reads from the caller.
+    # The first program's supervised reply never consumes the second
+    # program's stdin. On a failed write the second read succeeds, but
+    # the expected console bytes must still end with the first write.
     case ${2:-prompt} in
         read_failed) printf '\xff' >&"$in"; return ;;
         queued) printf '\xffNYN1\x01' >&"$in"; return ;;
         eof) printf '\0' >&"$in"; return ;;
+        write_failed|write_control)
+            local tag= trailer=
+            case $visit_label in
+                ny_vessel_peer_input_length_ordinary) printf '\xfe' >&"$in"; return ;;
+                ny_vessel_peer_input_length_zero) printf '\xfe\0' >&"$in"; return ;;
+                ny_vessel_peer_input_length) printf '\xfe\x03' >&"$in"; return ;;
+                ny_vessel_peer_input_not_printable) printf '\xfe\x01\n' >&"$in"; return ;;
+                ny_plan_selection_early) trailer=$'NYN1\x01' ;;
+            esac
+            second=$supplied_reply
+            deliveries=2
+            if [[ $2 == write_failed ]]; then
+                tag=$'\xfe'
+            else
+                expected+=$(expected_output "$second")
+            fi
+            printf '%s%b%s%s' "$tag" "\\$(printf '%03o' "${#second}")" "$second" "$trailer" >&"$in"
+            return ;;
     esac
     case $refusal in
         ny_vessel_peer_input_length) printf '\x03' >&"$in" ;;

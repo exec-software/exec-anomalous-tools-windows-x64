@@ -5,8 +5,9 @@ in either order during one boot of an opt-in disk. A separate recovery
 mode lets the guest refuse a file and ask for a fresh selection before
 any application runs. GetKey echoes one key and sets an exit code.
 ROT13 changes text in a writable buffer and reads again until EOF.
-A [failed read](#launch-another-program-after-a-failed-read) can also
-end ROT13 with exit code 1 before a fresh program starts.
+After a [failed read](#launch-another-program-after-a-failed-read) or
+[failed write](#launch-another-program-after-a-failed-write), ROT13
+exits 1 and the guest can launch a fresh program.
 Both run the publisher's original x64 instructions in a supervised
 user task. The guest needs no Windows installation or Wine. Separate
 [compiled console clients](#windows-console-handles) test independent
@@ -185,6 +186,42 @@ GetKey, buffered input or EOF.
 ```sh
 cargo xtask verify-ny-failover-transcript "$evidence/serial-tcg-96M-key.log" AB getkey Z ''
 cargo xtask verify-ny-failover-transcript "$evidence/serial-tcg-320M-live.log" 'Hello, ' live Reset Again
+```
+
+## Launch another program after a failed write
+
+Use a selectable disk built with this revision. Pass both publisher files
+in GetKey and ROT13 order, two printable ASCII inputs for ROT13, then the
+new program's mode and input. The first line takes 1–16 bytes. The reply
+takes at least one byte and cannot exceed the first line's length.
+
+```sh
+./djinn run -- windows-x64-write-failure "$image" /path/to/getkey.exe /path/to/rot13.exe AB CD getkey Z
+./djinn run -- windows-x64-write-failure "$image" /path/to/getkey.exe /path/to/rot13.exe 'Hello, ' 'Ny!' live Reset
+```
+
+In the first boot ROT13 prints `NO`, reads `CD` and tries to write `PQ`.
+The guest interrupts that console call before changing the screen. The
+binding returns false from `WriteFile` and leaves its byte count at zero.
+The original program exits 1. After cleanup GetKey echoes `Z` and exits
+122. The second example runs a fresh ROT13 instance. Enter `Again` after
+`Erfrg` to see the second instance finish with `ErfrgNtnva`.
+
+Only the first live prompt under `NYF1` accepts byte `0xfe` followed by
+a nonzero count and that many printable bytes. Without the tag the same
+reply produces an ordinary second write. Missing, oversized and malformed
+input still ends the test. The driver checks the first commit, attempted
+bytes, zero bytes written, exit and retirement before it offers another
+program. The `peer.write_failed` record never contributes to stdout.
+
+Run the smoke test for four interrupted writes, a successful two-write
+control and eight refusals. Set `evidence` to the printed directory to
+replay a transcript. The last argument supplies the new instance's live
+reply or an empty string for GetKey, buffered input or EOF.
+
+```sh
+./djinn run -- windows-x64-write-failure-smoke
+cargo xtask verify-ny-write-failure-transcript "$evidence/serial-tcg-96M-key.log" AB CD getkey Z ''
 ```
 
 ## Run ROT13

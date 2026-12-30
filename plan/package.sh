@@ -30,8 +30,14 @@ prepare_planned_peer() (
         -e '/^\.global anomalous_ny_vessel_peer_entry$/,/^\.section \.bss\.ny_vessel_state/{ /^\.section \.bss\.ny_vessel_state/!d; }' \
         -e "s/^\\.set vessel_mailbox_address, .*/.set vessel_mailbox_address, 0x$mailbox/" \
         "$root/$vessel/entry.S" >"$source_root/$vessel/entry.S"
+    # Only ROT13 can receive an interrupted console call. Preserve the
+    # generic acknowledgment for every other operation and profile.
+    if [[ $profile == rot13 ]]; then
+        sed -i '/^anomalous_ny_vessel_console_return:$/,/^\.size anomalous_rite_console_write,/s/callq \.Lvessel_ack$/callq .Lrot13_console_ack/' "$source_root/$vessel/entry.S"
+        [[ $(grep -Fc 'callq .Lrot13_console_ack' "$source_root/$vessel/entry.S") == 1 ]]
+    fi
     cat "$src/$profile.S" >>"$source_root/$vessel/entry.S"
-    sed -e '/anomalous_ny_vessel_compiledcode_start =/i\        *libnilruntime_freestanding.a:*(.text)\n        . = ALIGN(16);\n        KEEP(*(.'"$profile"'_code))\n        KEEP(*(.text.ny_native_only))\n        . = ALIGN(16);' \
+    sed -e '/anomalous_ny_vessel_compiledcode_start =/i\        *libnilruntime_freestanding.a:*(.text)\n        . = ALIGN(16);\n        KEEP(*(.'"$profile"'_code))\n        KEEP(*(.text.ny_peer_ack))\n        ASSERT(DEFINED(rot13_entry) ? ABSOLUTE(.) > rot13_entry + 288 : 1, "Missing ROT13 console adapter");\n        ASSERT(ABSOLUTE(.) <= anomalous_ny_vessel_image_start + 0x1000, "Windows peer text exceeds executable page");\n        KEEP(*(.text.ny_native_only))\n        . = ALIGN(16);' \
         -e '/anomalous_ny_vessel_compiledcode_end =/a\        . = '"$profile"'_entry + 0x1000;\n        KEEP(*(.'"$profile"'_imports))' \
         -e '/anomalous_ny_vessel_image_end =/i\    .ny_peer_policy anomalous_ny_vessel_image_start + 0x1f40 : { KEEP(*(.ny_peer_policy)) } :image' \
         "$root/$vessel/vessel.ld" >"$source_root/$vessel/vessel.ld"
@@ -205,11 +211,12 @@ executed_blocks() {
 # its final submission and count only its own block of execution. Keep
 # both the original TCG log and the two slices used for counting.
 verify_planned_visits() (
-    local first last start submit name spans=7 read_failed=${3:-0}
-    case $read_failed in
-        0) ;;
-        1) [[ $profile == rot13 && -z ${1:-} && ${2:-} == 1 ]] || exit 1 ;;
-        *) echo 'Invalid ReadFile outcome' >&2; exit 1 ;;
+    local first last start submit name spans=7 read_failed=${3:-0} write_failed=${4:-0}
+    case $read_failed/$write_failed in
+        0/0) ;;
+        1/0) [[ $profile == rot13 && -z ${1:-} && ${2:-} == 1 ]] || exit 1 ;;
+        0/1) [[ $profile == rot13 && -z ${1:-} && ${2:-} == 2 ]] || exit 1 ;;
+        *) echo 'Invalid Windows I/O outcome' >&2; exit 1 ;;
     esac
     case ${1:-} in
         ny_plan_selection_invalid|ny_plan_selection_failed|\
@@ -251,10 +258,13 @@ verify_planned_visits() (
     # Live input may have two deliveries even when both fit in 16 bytes.
     local deliveries=$2
     if [[ $profile == rot13 ]]; then
-        require_visits rot13_read_file "$((deliveries + 1))"
+        # Sleep precedes each WriteFile. A failed write exits immediately,
+        # without returning to ReadFile for a final EOF.
+        require_visits rot13_read_file "$((deliveries + 1 - write_failed))"
         require_visits rot13_sleep "$deliveries"
         require_visits rot13_read_failed "$read_failed"
-        require_visits rot13_eof "$((1 - read_failed))"
+        require_visits rot13_write_failed "$write_failed"
+        require_visits rot13_eof "$((1 - read_failed - write_failed))"
     else
         require_visits getkey_read_file 1
         require_visits getkey_set_console_mode 1

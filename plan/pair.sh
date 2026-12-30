@@ -59,12 +59,13 @@ verify_pair_refusal() {
     if [[ $scenario != pair ]]; then reference=tcg-96M-key; fi
     case $refusal in
         ny_vessel_peer_input_not_printable|ny_vessel_peer_input_length)
-            if [[ $scenario == pair ]]; then reference=tcg-96M-live-eof
-            else reference=tcg-96M-control; fi
-            stop=released
+            reference=tcg-96M-control
+            if [[ $scenario == pair ]]; then reference=tcg-96M-live-eof; fi
+            if [[ $scenario == write_failed ]]; then stop=peer.committed
+            else stop=released; fi
             occurrence=1 ;;
         ny_plan_selection_early)
-            if (( first_read_failed )); then stop=peer.failed; else stop=released; fi
+            if (( first_read_failed || first_write_failed )); then stop=peer.failed; else stop=released; fi
             occurrence=1 ;;
         ny_plan_selection_*) stop=next; occurrence=1 ;;
     esac
@@ -74,6 +75,12 @@ verify_pair_refusal() {
             index($0, event) && ++seen == count { exit }
             END { if (seen != count) exit 1 }
         ' "serial-$reference.log"
+        if [[ $stop == peer.committed ]]; then
+            # The two-write control has the same first commit and release.
+            # A malformed reply yields EOF before any second delivery.
+            printf '{"schema":1,"event":"kernel.ny_vessel.exited","level":"info","sequence":3,"status":"ok","run":"peering","code":0,"returned_from_ny":false}\r\n'
+            grep -Fm1 '"event":"kernel.ny_vessel.released"' "serial-$reference.log"
+        fi
         printf '{"schema":1,"event":"kernel.ny_vessel.failed","level":"fatal","reason":"%s"}\r\n' "$refusal"
     } | cmp - "$serial"
     printf 'Guest refused %s (%s)\n' "$refusal" "$visit_label" | tee -a refusals.txt
@@ -96,23 +103,40 @@ report_pair_member() (
 )
 
 # Never offer a second program on the strength of the prompt alone.
-# Match the first application's exit, release and (for a failed read)
-# failure record consecutively, using this boot's free frame count.
+# Match the first application's writes, exit, release and any failure
+# record consecutively, using this boot's free frame count.
 require_filter_retirement() {
-    local frames count=$((3 + first_read_failed))
+    local frames code=$((first_read_failed + first_write_failed)) deliveries=${counts[0]}
+    local count=$((3 + deliveries + code)) first=${keys[0]} next=${continuations[0]}
     frames=$(sed -n '/"event":"kernel.memory.ready"/s/.*"free_frames":\([0-9]*\).*/\1/p' "$serial")
     [[ $frames =~ ^[1-9][0-9]*$ ]]
     [[ $(grep -Fc '"run":"peering"' "$serial") == 1 ]]
     [[ $(grep -Fc '"event":"kernel.ny_vessel.released"' "$serial") == 1 ]]
-    [[ $(grep -Fc '"event":"kernel.ny_vessel.peer.failed"' "$serial") == "$first_read_failed" ]]
+    [[ $(grep -Fc '"event":"kernel.ny_vessel.peer.failed"' "$serial") == "$code" ]]
+    [[ $(grep -Fc '"event":"kernel.ny_vessel.peer.write_failed"' "$serial") == "$first_write_failed" ]]
+    [[ $(grep -Fc '"event":"kernel.ny_vessel.peer.committed"' "$serial") == "$((deliveries - first_write_failed))" ]]
     {
-        printf '{"schema":1,"event":"kernel.ny_vessel.exited","level":"info","sequence":3,"status":"ok","run":"peering","code":%d,"returned_from_ny":false}\r\n' "$first_read_failed"
+        filter_commit_record 1 "$first"
+        if (( first_write_failed )); then
+            printf '{"schema":1,"event":"kernel.ny_vessel.peer.write_failed","level":"info","sequence":4,"status":"interrupted","bytes":0,"input_hex":"%s","attempted_hex":"%s","grant":37,"delivery_sequence":2}\r\n' \
+                "$(hex_text "$next")" "$(hex_text "$(expected_output "$next")")"
+        elif (( deliveries == 2 )); then
+            filter_commit_record 2 "$next"
+        fi
+        printf '{"schema":1,"event":"kernel.ny_vessel.exited","level":"info","sequence":%d,"status":"ok","run":"peering","code":%d,"returned_from_ny":false}\r\n' "$((2 * deliveries + 1))" "$code"
         printf '{"schema":1,"event":"kernel.ny_vessel.released","level":"info","free_frames":%s,"initial_free_frames":%s,"data_owned_frames":0,"table_owned_frames":0,"active_circles":0,"active_tasks":0,"active_mappings":0,"channel_retired":true,"region_wiped":true,"transition_stack_wiped":true}\r\n' "$frames" "$frames"
         if (( first_read_failed )); then
             printf '{"schema":1,"event":"kernel.ny_vessel.peer.failed","level":"info","launch":1,"profile":"rot13","operation":"ReadFile","code":1,"deliveries":1,"retired":true}\r\n'
+        elif (( first_write_failed )); then
+            printf '{"schema":1,"event":"kernel.ny_vessel.peer.failed","level":"info","launch":1,"profile":"rot13","operation":"WriteFile","code":1,"deliveries":2,"retired":true}\r\n'
         fi
         printf '%s\r\n' "$next_prompt"
     } | cmp - <(tail -n "$count" "$serial")
+}
+
+filter_commit_record() {
+    printf '{"schema":1,"event":"kernel.ny_vessel.peer.committed","level":"info","sequence":%d,"status":"ok","bytes":%d,"composed_by":"image","issued_by":"binding","from_region":false,"entered_ny":false,"input_hex":"%s","output_hex":"%s","grant":37,"delivery_sequence":%d}\r\n' \
+        "$((2 * $1))" "${#2}" "$(hex_text "$2")" "$(hex_text "$(expected_output "$2")")" "$1"
 }
 
 boot_pair() (
@@ -120,7 +144,8 @@ boot_pair() (
     local trace=execution-$visit_label.log serial=serial-$visit_label.log image=ny-vessel-test.img
     local profiles=("${1/live/rot13}" "${3/live/rot13}") continuations=('' '') counts=(0 0) outputs=()
     local first_failure= second_failure=$refusal rc=0 selection=pending input_error=0
-    local scenario=${9:-pair} opening=NYP1 reply=prompt first_read_failed=0
+    local scenario=${9:-pair} opening=NYP1 reply=prompt first_read_failed=0 first_write_failed=0
+    local supplied_reply=${10:-}
     local pid in out plan_trace_range profile=getkey pin image_command
     local next_prompt='{"schema":1,"event":"kernel.ny_vessel.next","level":"info","protocol":"NYN1","launch":2}'
     cd "$run"
@@ -144,6 +169,13 @@ boot_pair() (
                 ny_vessel_peer_input_length) opening=NYP1; first_read_failed=0 ;;
                 ny_vessel_peer_input_not_printable) reply=prompt; first_read_failed=0 ;;
             esac ;;
+        write_failed|write_control)
+            opening=NYF1
+            reply=$scenario
+            if [[ $visit_label == ny_vessel_peer_input_length_ordinary ]]; then opening=NYP1; fi
+            if [[ $scenario == write_failed && $refusal != ny_vessel_peer_input_* ]]; then
+                first_write_failed=1
+            fi ;;
         *) exit 2 ;;
     esac
     case $refusal in
@@ -169,7 +201,10 @@ boot_pair() (
         verify_pair_refusal
     else
         [[ $rc == 33 ]] || { echo "QEMU failed for $visit_label with status $rc" >&2; exit 1; }
-        if (( first_read_failed )); then
+        if (( first_write_failed )); then
+            (cd "$source_root" && "${xtask[@]}" verify-ny-write-failure-transcript "$run/$serial" \
+                "$2" "$supplied_reply" "$3" "$4" "${continuations[1]}")
+        elif (( first_read_failed )); then
             (cd "$source_root" && "${xtask[@]}" verify-ny-failover-transcript "$run/$serial" \
                 "$2" "$3" "$4" "${continuations[1]}")
         else
@@ -179,11 +214,11 @@ boot_pair() (
     fi
     if [[ $accel == tcg ]]; then
         verify_pair_visits "$trace" "$visit_label" "${profiles[0]}" "${counts[0]}" \
-            "${profiles[1]}" "${counts[1]}" "$refusal" "$first_read_failed" >/dev/null
+            "${profiles[1]}" "${counts[1]}" "$refusal" "$first_read_failed" "$first_write_failed" >/dev/null
     fi
     if [[ -z $refusal ]]; then
         if (( input_error )); then exit 2; fi
-        report_pair_member 0 "$first_read_failed"
+        report_pair_member 0 "$((first_read_failed + first_write_failed))"
         report_pair_member 1
     fi
 )
@@ -239,5 +274,47 @@ smoke_failover() (
         reason=$label
         if [[ $label == ny_plan_selection_invalid_* ]]; then reason=ny_plan_selection_invalid; fi
         boot_failover AB getkey Z 96M tcg "$label" "$reason"
+    done
+)
+
+# A write failure still consumes a complete, bounded second input. The
+# ordinary control delivers exactly the same bytes without the error tag.
+boot_write_failure() {
+    local scenario=write_failed
+    if [[ -z $1 || ${#1} -gt 16 || $1 == *[![:print:]]* ||
+          -z $2 || ${#2} -gt ${#1} || $2 == *[![:print:]]* ]]; then
+        echo 'Expected printable input of 1–16 bytes and a nonempty reply no longer than the input.' >&2
+        return 2
+    fi
+    case ${9:-} in
+        '') ;;
+        control) scenario=write_control ;;
+        *) return 2 ;;
+    esac
+    boot_pair live "$1" "$3" "$4" "$5" "$6" "$7" "${8:-}" "$scenario" "$2"
+}
+
+smoke_write_failure() (
+    local label reason
+    cd "$run"
+    boot_write_failure AB CD getkey Z 96M tcg tcg-96M-key
+    boot_write_failure 0123456789ABCDef ZYXWVUTSRQPONMLK rot13 0123456789ABCDefZYXWVUTSRQPONMLK 320M tcg tcg-320M-filter
+    boot_write_failure 'Hello, ' 'Ny!' live Reset 320M tcg tcg-320M-live <<<'Again'
+    boot_write_failure A B live AB 96M tcg tcg-96M-live-eof </dev/null
+    boot_write_failure AB CD getkey Z 96M tcg tcg-96M-control '' control
+    printf 'NO' | cmp - stdout-tcg-96M-key-1.bin
+    printf 'NOPQ' | cmp - stdout-tcg-96M-control-1.bin
+    printf 'ErfrgNtnva' | cmp - stdout-tcg-320M-live-2.bin
+
+    for label in ny_vessel_peer_input_not_printable ny_vessel_peer_input_length \
+                 ny_vessel_peer_input_length_zero ny_vessel_peer_input_length_ordinary \
+                 ny_plan_selection_early ny_plan_selection_invalid_phase \
+                 ny_plan_declined ny_plan_trailer_invalid; do
+        reason=$label
+        case $label in
+            ny_vessel_peer_input_length_*) reason=ny_vessel_peer_input_length ;;
+            ny_plan_selection_invalid_*) reason=ny_plan_selection_invalid ;;
+        esac
+        boot_write_failure AB CD getkey Z 96M tcg "$label" "$reason"
     done
 )

@@ -1,5 +1,5 @@
 # The pinned x64 filter receives one or two chunks before EOF, or one
-# chunk before a supervised read failure. It transforms its own .data.
+# chunk before a supervised read failure. The second write can also fail.
 .section .text.ny_vessel_rite,"ax",@progbits
 .p2align 4
 .set rot13_stack_top, anomalous_ny_vessel_entry + 0x8000
@@ -27,7 +27,7 @@ rot13_get_std_handle:
     incq %rax
     cmpl $-11, %ecx
     je .Lhandle_done
-    movq $-1, %rax
+    orq $-1, %rax
 .Lhandle_done:
     retq
 
@@ -179,7 +179,7 @@ rot13_write_returned:
     popq %rsi
     popq %rdi
     cmpq %rcx, %rax
-    jne .Lio_failed
+    jne rot13_write_failed
     movb $0, rot13_pending(%rip)
     incb rot13_completed(%rip)
 .Lcount:
@@ -188,11 +188,39 @@ rot13_write_returned:
     movl $1, %eax
     retq
 
+rot13_write_failed:
+    # Leave the validated DWORD at zero and the write uncommitted.
+    # The original program handles FALSE and selects its own exit code.
+    xorl %eax, %eax
+    retq
+
 rot13_exit_process:
     movl %ecx, %eax
     movq %rax, anomalous_ny_vessel_status(%rip)
     leaq rot13_stack_top(%rip), %rsp
     jmp .Lvessel_exit
+
+# Follow the PE code on the executable page. The native-only section
+# extends onto the peer's read-only import page, so this adapter must
+# precede it. Ordinary acknowledgments keep the original validation.
+.section .text.ny_peer_ack,"ax",@progbits
+.set rite_status_interrupted, 6
+.Lrot13_console_ack:
+    cmpw $rite_status_interrupted, rite_reply_status(%r15)
+    jne .Lvessel_ack
+    callq .Lvessel_envelope
+    cmpq $4, rite_reply_sequence(%r15)
+    jne .Linterrupted_invalid
+    cmpb $1, rot13_completed(%rip)
+    jne .Linterrupted_invalid
+    cmpb $0, rot13_pending(%rip)
+    je .Linterrupted_invalid
+    # The native stub returns its saved length. An interrupted write
+    # has an empty reply and committed no bytes.
+    movq $0, anomalous_ny_vessel_length(%rip)
+    jmp .Lvessel_empty
+.Linterrupted_invalid:
+    jmp .Lvessel_invalid
 
 .section .bss.ny_vessel_state,"aw",@nobits
 # Match each read to exactly one successful write before reading again.
