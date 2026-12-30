@@ -23,7 +23,7 @@ validate_input() {
 
 mode=${1:-}
 case $mode in
-    image|smoke|pair-smoke|recover-smoke|failover-smoke|write-failure-smoke|short-write-smoke|short-continue-smoke) [[ $# == 1 ]] || exit 2 ;;
+    image|smoke|pair-smoke|recover-smoke|failover-smoke|write-failure-smoke|short-write-smoke|short-continue-smoke|stream-smoke) [[ $# == 1 ]] || exit 2 ;;
     pair|recover|failover|write-failure|short-write|short-continue)
         case $mode in
             pair)
@@ -55,6 +55,13 @@ case $mode in
         bundle=$(realpath -e -- "$2")
         key_file=$(realpath -e -- "$3")
         filter_file=$(realpath -e -- "$4") ;;
+    stream)
+        [[ $# == 4 ]] || exit 2
+        validate_input live "$4"
+        [[ -d $2 && -f $3 ]] || { echo 'Expected an image directory and ROT13 executable.' >&2; exit 2; }
+        bundle=$(realpath -e -- "$2")
+        file=$(realpath -e -- "$3")
+        profile=rot13 ;;
     launch)
         [[ $# == 5 ]] || exit 2
         validate_input "$3" "$5"
@@ -64,7 +71,7 @@ case $mode in
         [[ -d $2 && -f $4 ]] || { echo 'Expected an image directory and an executable file.' >&2; exit 2; }
         bundle=$(realpath -e -- "$2")
         file=$(realpath -e -- "$4") ;;
-    *) echo 'usage: selectable.sh image|smoke|pair-smoke|recover-smoke|failover-smoke|write-failure-smoke|short-write-smoke|short-continue-smoke | launch IMAGE_DIR getkey|rot13|live EXE TEXT | pair IMAGE_DIR GETKEY_EXE ROT13_EXE MODE1 TEXT1 MODE2 TEXT2 | recover IMAGE_DIR GETKEY_EXE ROT13_EXE FIRST_PROFILE MODE TEXT | failover IMAGE_DIR GETKEY_EXE ROT13_EXE FIRST_TEXT MODE TEXT | write-failure IMAGE_DIR GETKEY_EXE ROT13_EXE FIRST_TEXT REPLY MODE TEXT | short-write IMAGE_DIR GETKEY_EXE ROT13_EXE FIRST_TEXT REPLY COUNT MODE TEXT | short-continue IMAGE_DIR GETKEY_EXE ROT13_EXE FIRST_TEXT REPLY COUNT NEXT MODE TEXT' >&2; exit 2 ;;
+    *) echo 'usage: selectable.sh image|smoke|pair-smoke|recover-smoke|failover-smoke|write-failure-smoke|short-write-smoke|short-continue-smoke|stream-smoke | stream IMAGE_DIR ROT13_EXE FIRST | launch IMAGE_DIR getkey|rot13|live EXE TEXT | pair IMAGE_DIR GETKEY_EXE ROT13_EXE MODE1 TEXT1 MODE2 TEXT2 | recover IMAGE_DIR GETKEY_EXE ROT13_EXE FIRST_PROFILE MODE TEXT | failover IMAGE_DIR GETKEY_EXE ROT13_EXE FIRST_TEXT MODE TEXT | write-failure IMAGE_DIR GETKEY_EXE ROT13_EXE FIRST_TEXT REPLY MODE TEXT | short-write IMAGE_DIR GETKEY_EXE ROT13_EXE FIRST_TEXT REPLY COUNT MODE TEXT | short-continue IMAGE_DIR GETKEY_EXE ROT13_EXE FIRST_TEXT REPLY COUNT NEXT MODE TEXT' >&2; exit 2 ;;
 esac
 
 source "$src/vessel.sh"
@@ -72,7 +79,7 @@ source "$src/plan/selectable.sh"
 mkdir -p "$root/build/windows-x64"
 run=$(mktemp -d "$root/build/windows-x64/selectable.XXXXXXXX")
 echo "Selectable evidence: $run"
-sha256sum "$src"/{selectable.sh,vessel.sh,plan/{driver,package,selectable,pair,pair_trace,recovery,recovery_trace}.sh} >"$run/toolchain.txt"
+sha256sum "$src"/{selectable.sh,vessel.sh,plan/{driver,package,selectable,stream,pair,pair_trace,recovery,recovery_trace}.sh} >"$run/toolchain.txt"
 
 if [[ $mode == image || $mode == smoke || $mode == *-smoke ]]; then
     seal_selectable_image
@@ -106,6 +113,8 @@ if [[ $mode == pair || $mode == recover || $mode == failover || $mode == write-f
       $mode == short-write || $mode == short-continue ]]; then
     stage_release getkey "$key_file"
     stage_release rot13 "$filter_file"
+elif [[ $mode == stream-smoke ]]; then
+    stage_release rot13 "${ANOMALOUS_ROT13_EXE:-}"
 elif [[ $mode == smoke || $mode == *-smoke ]]; then
     stage_release getkey "${ANOMALOUS_GETKEY_EXE:-}"
     stage_release rot13 "${ANOMALOUS_ROT13_EXE:-}"
@@ -161,7 +170,14 @@ run_profile() (
     sha256sum --status -c "$profile.sha256"
 )
 
-if [[ $mode == recover || $mode == recover-smoke ]]; then
+if [[ $mode == stream || $mode == stream-smoke ]]; then
+    source "$src/plan/stream.sh"
+    if [[ $mode == stream ]]; then
+        boot_stream "$4" 96M tcg stream
+    else
+        smoke_stream
+    fi
+elif [[ $mode == recover || $mode == recover-smoke ]]; then
     source "$src/plan/recovery.sh"
     if [[ $mode == recover ]]; then
         boot_recovery "$5" ny_plan_declined "$6" "$7" 96M tcg recover

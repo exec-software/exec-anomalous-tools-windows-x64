@@ -98,13 +98,15 @@ hex_text() {
 # All bytes share one deadline. An empty line or EOF closes the input.
 read_live_line() {
     local capacity=$1 deadline=$((SECONDS + 30)) byte remaining status
-    printf 'Next input (up to %d printable ASCII bytes, Enter for EOF): ' "$capacity" >&2
+    if [[ -t 0 || ${protocol:-} != NYL1 ]]; then
+        printf 'Next input (up to %d printable ASCII bytes, Enter for EOF): ' "$capacity" >&2
+    fi
     second=''
     if [[ -t 0 ]]; then
         status=0
         IFS= read -r -t 30 second || status=$?
         if (( status > 1 )); then
-            echo 'Timed out waiting for the second input.' >&2
+            echo 'Timed out waiting for the next input.' >&2
             return 2
         fi
         if [[ $second == *[![:print:]]* || ${#second} -gt $capacity ]]; then
@@ -120,7 +122,7 @@ read_live_line() {
             IFS= read -r -d '' -n 1 -t "$remaining" byte || status=$?
         fi
         if (( remaining <= 0 || status > 1 )); then
-            echo 'Timed out waiting for the second input.' >&2
+            echo 'Timed out waiting for the next input.' >&2
             return 2
         fi
         if (( status == 1 )) || [[ $byte == $'\n' ]]; then return 0; fi
@@ -246,7 +248,7 @@ send_selection() {
 # Each session owns a single QEMU process. Its
 # descriptors stay open across all exchanges until the terminal status.
 start_peer_guest() {
-    local options=()
+    local options=() lifetime=${1:-120}
     if [[ $accel == tcg ]]; then
         options=(-d exec,nochain -dfilter "$plan_trace_range" -D "$trace")
     else
@@ -254,10 +256,10 @@ start_peer_guest() {
     fi
     # The UART is reset at boot. Wait until the kernel has initialized it
     # and announced readiness. Every case boots the same loader disk.
-    # Allow slow TCG hosts to finish a traced boot. This wall-clock
-    # deadline is independent of the guest's bounded UART poll budget.
+    # A stream uses a per-record deadline in exchange_peer instead of a
+    # wall-clock limit on the whole conversation. timeout 0 disables it.
     coproc guest {
-        exec timeout 120 qemu-system-x86_64 -machine q35 -accel "$accel" -m "$memory" \
+        exec timeout "$lifetime" qemu-system-x86_64 -machine q35 -accel "$accel" -m "$memory" \
             -drive "format=raw,file=$image,snapshot=on" \
             -nic none -no-reboot -display none -monitor none -serial stdio \
             -device isa-debug-exit,iobase=0xf4,iosize=0x04 "${options[@]}"
@@ -274,7 +276,14 @@ exchange_peer() {
     local offer='{"schema":1,"event":"kernel.ny_vessel.select","level":"info","protocol":"NYS1","profiles":2}'
     local selected='{"schema":1,"event":"kernel.ny_vessel.selected","level":"info","profile":"'"$profile"'"}'
     local accepted='{"schema":1,"event":"kernel.ny_vessel.image.accepted","level":"info","transport":"com1","input_bytes":9864,"sha256":"'"$pin"'"}'
-    while IFS= read -r line <&"$out"; do
+    while :; do
+        IFS= read -r -t 120 line <&"$out" || {
+            if (( $? > 128 )); then
+                echo 'Timed out waiting for a guest serial record.' >&2
+                exit 1
+            fi
+            break
+        }
         printf '%s\n' "$line" >>"$serial"
         if [[ $protocol == NYR1 && $line == *'"event":"kernel.ny_vessel.image.refused"'* ]]; then
             [[ $selection == confirmed && $sent == 1 && -n $first_reason ]]
@@ -305,6 +314,11 @@ exchange_peer() {
                 echo 'Unexpected admission of the first offer' >&2
                 exit 1
             fi
+            if [[ $protocol == NYL1 ]]; then
+                start_stream
+                sent=2
+                continue
+            fi
             if (( live )); then
                 printf '%b%s' "\\$(printf '%03o' "$((128 + ${#key}))")" "$key" >&"$in"
                 sent=2
@@ -324,6 +338,8 @@ exchange_peer() {
                 *) echo "Unexpected admission for $refusal" >&2; exit 1 ;;
             esac
             sent=2
+        elif [[ $protocol == NYL1 && $line == *'"event":"kernel.ny_vessel.peer.stream"'* ]]; then
+            continue_stream "${line%$'\r'}"
         elif (( live )) && [[ $line == *'kernel.ny_vessel.peer.waiting'* ]]; then
             if [[ $live == 2 && $sent == 3 ]]; then
                 continue_after_short "${line%$'\r'}"

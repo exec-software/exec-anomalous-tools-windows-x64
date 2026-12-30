@@ -4,7 +4,8 @@ Anomalous runs two published [LTR Data command-line utilities](https://www.ltr-d
 in either order during one boot of an opt-in disk. A separate recovery
 mode lets the guest refuse a file and ask for a fresh selection before
 any application runs. GetKey echoes one key and sets an exit code.
-ROT13 changes text in a writable buffer and reads again until EOF.
+ROT13 changes text in a writable buffer. It can [keep reading](#stream-rot13-until-eof)
+until you close its input, with no delivery count set at launch.
 After a [failed read](#launch-another-program-after-a-failed-read) or
 [failed write](#launch-another-program-after-a-failed-write), ROT13
 exits 1 and the guest can launch a fresh program. A [short write](#return-a-short-write)
@@ -263,6 +264,46 @@ Pass an empty string for GetKey, buffered input or EOF.
 ```sh
 ./djinn run -- windows-x64-short-write-smoke
 cargo xtask verify-ny-short-write-transcript "$evidence/serial-tcg-96M-key.log" AB CD 1 getkey Z ''
+```
+
+## Stream ROT13 until EOF
+
+Use the [selectable disk](#choose-a-program-after-boot) and a local
+copy of the reviewed ROT13 executable. Give the first chunk on the
+command line. Type each subsequent chunk when prompted or pipe lines
+to the driver.
+
+```sh
+./djinn run -- windows-x64-stream "$image" /path/to/rot13.exe 'Hello, '
+printf 'Ny!\nAB\nC\n' | ./djinn run -- windows-x64-stream "$image" /path/to/rot13.exe 'Hello, '
+```
+
+The piped example writes `Uryyb, `, `Al!`, `NO` and `P`. The concatenated
+application output is `Uryyb, Al!NOP` in `stdout-stream.bin` under the
+printed evidence directory. The driver displays each verified write
+and waits for the next line. A blank line or end of input returns EOF
+to ROT13. The program exits 0 and the guest releases its resources.
+
+The first chunk must contain 1 to 16 printable ASCII bytes. ROT13
+uses the previous write count for its next read, so each subsequent
+line must fit that count. Spaces count. The line ending stays on the
+host. A reply that exceeds the limit, contains an invalid byte or
+takes longer than 30 seconds closes the stream and fails the driver.
+
+This mode runs one ROT13 instance for the whole stream. The guest
+reuses the same input and output storage on each iteration. Host logs
+and TCG traces grow with the session. The independent verifier accepts
+up to 16 MiB per evidence file. Use the two-program modes to test a
+replacement launch or a simulated device error.
+
+Run the smoke test with the same ROT13 source as [the filter check](#check-the-filter).
+Set `evidence` to its printed directory. The second command checks a
+captured session against the complete input history, including the
+first chunk and one LF after each accepted chunk.
+
+```sh
+./djinn run -- windows-x64-stream-smoke
+cargo xtask verify-ny-stream-transcript "$evidence/serial-tcg-96M-shrink.log" "$evidence/input-tcg-96M-shrink.txt"
 ```
 
 ## Read after a short write

@@ -1,4 +1,5 @@
 # The pinned x64 filter normally receives one or two chunks before EOF.
+# A live stream decides whether to continue after each successful write.
 # A supervisor may fail the second read or write, or commit a nonempty
 # prefix and then offer EOF or a third chunk within that smaller count.
 .section .text.ny_vessel_rite,"ax",@progbits
@@ -9,6 +10,8 @@
 .set rot13_capacity, 8192
 .set rot13_limit, 16
 .set rot13_read_failure_mode, 4
+.set rot13_stream_more_mode, 5
+.set rot13_stream_eof_mode, 6
 .set rot13_short_mode, 0x100
 .set rot13_continue_mode, 0x200
 .global anomalous_ny_vessel_serial_peer_entry
@@ -94,23 +97,22 @@ rot13_write_file:
     movzbl rot13_completed(%rip), %eax
     movq anomalous_ny_vessel_mode(%rip), %r11
     cmpq $rot13_read_failure_mode, %r11
-    ja .Lshort_read
+    ja .Lextended_read
     jne .Lread_count
     cmpl $1, %eax
-    je rot13_read_failed
-    jmp .Lvessel_invalid
+    jne .Lread_invalid
+rot13_read_failed:
+    # Return FALSE. The unmodified filter chooses its own exit status.
+    xorl %eax, %eax
+    retq
+
 .Lread_count:
     # A full 16-byte read can be the last. The ordinary modes count
     # deliveries so even a full final read is followed by EOF.
     cmpq %r11, %rax
     jne .Lread_delivery
     cmpl $3, %eax
-    jne rot13_eof
-    # A third write can be shorter again. Check its returned count
-    # on the final ReadFile before supplying EOF.
-    movl %r8d, %eax
-    cmpq %rax, anomalous_ny_vessel_length(%rip)
-    jne .Lshort_invalid
+    je .Llast_capacity
     jmp rot13_eof
 .Lread_delivery:
     # Retries request the previous write count, which may be short.
@@ -141,30 +143,29 @@ rot13_read_returned:
     xorl %eax, %eax
     retq
 
-rot13_read_failed:
-    # Return FALSE. The unmodified filter chooses its own exit status.
-    xorl %eax, %eax
-    retq
-
-.Lshort_read:
+.Lextended_read:
+    # Modes 5 and 6 describe the next action, independent of how many
+    # writes have completed. Higher values require a valid short tag.
+    cmpq $rot13_stream_eof_mode, %r11
+    jbe rot13_stream_read
     # ROT13 reuses the returned DWORD as its next ReadFile capacity.
     # Require the same positive count in the call, the committed length
     # and the tagged mode before deciding whether to return EOF.
     cmpl $2, %eax
-    jne .Lshort_invalid
+    jne .Lread_invalid
     movl %r8d, %eax
     cmpl $rot13_limit, %eax
-    jae .Lshort_invalid
+    jae .Lread_invalid
     cmpq %rax, anomalous_ny_vessel_length(%rip)
-    jne .Lshort_invalid
+    jne .Lread_invalid
     subq %rax, %r11
     cmpq $rot13_short_mode, %r11
     je rot13_eof
     cmpq $rot13_continue_mode, %r11
-    jne .Lshort_invalid
+    jne .Lread_invalid
 rot13_read_after_short:
     jmp .Lread_delivery
-.Lshort_invalid:
+.Lread_invalid:
     jmp .Lvessel_invalid
 
 rot13_eof:
@@ -228,6 +229,8 @@ rot13_write_short:
     movl %eax, %ecx
 .Lwritten:
     movb $0, rot13_pending(%rip)
+    # Only fixed-length modes consult this byte. Stream decisions come
+    # from the mode cell, including when this counter wraps.
     incb rot13_completed(%rip)
 .Lcount:
     movq 8(%rsp), %r9
@@ -247,7 +250,7 @@ rot13_exit_process:
 .section .text.ny_peer_ack,"ax",@progbits
 .set rite_status_interrupted, 6
 .Lrot13_console_ack:
-    cmpq $rot13_read_failure_mode, anomalous_ny_vessel_mode(%rip)
+    cmpq $rot13_stream_eof_mode, anomalous_ny_vessel_mode(%rip)
     ja .Lshort_ack
     cmpw $rite_status_interrupted, rite_reply_status(%r15)
     jne .Lvessel_ack
@@ -286,6 +289,20 @@ rot13_exit_process:
     retq
 .Lack_invalid:
     jmp .Lvessel_invalid
+
+# The stream and the third write after a short acknowledgment may
+# shrink the next read again. Require the actual returned DWORD even
+# at EOF. The common argument checks already excluded a zero capacity.
+rot13_stream_read:
+    cmpl $rot13_limit, %r8d
+    ja .Lack_invalid
+.Llast_capacity:
+    movl %r8d, %eax
+    cmpq %rax, anomalous_ny_vessel_length(%rip)
+    jne .Lack_invalid
+    cmpq $rot13_stream_more_mode, %r11
+    je .Lread_delivery
+    jmp rot13_eof
 
 .section .bss.ny_vessel_state,"aw",@nobits
 # Match each read to exactly one successful write before reading again.

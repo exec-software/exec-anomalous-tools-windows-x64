@@ -213,11 +213,13 @@ executed_blocks() {
 # both the original TCG log and the two slices used for counting.
 verify_planned_visits() (
     local first last start submit name spans=7 read_failed=${3:-0} write_failed=${4:-0} write_short=${5:-0}
-    case $read_failed/$write_failed/$write_short in
-        0/0/0) [[ ${2:-} != 3 ]] || exit 1 ;;
-        1/0/0) [[ $profile == rot13 && -z ${1:-} && ${2:-} == 1 ]] || exit 1 ;;
-        0/1/0) [[ $profile == rot13 && -z ${1:-} && ${2:-} == 2 ]] || exit 1 ;;
-        0/0/1) [[ $profile == rot13 && -z ${1:-} && ( ${2:-} == 2 || ${2:-} == 3 ) ]] || exit 1 ;;
+    local stream=${6:-0}
+    case $read_failed/$write_failed/$write_short/$stream in
+        0/0/0/1) [[ $profile == rot13 && -z ${1:-} && ${2:-} =~ ^[1-9][0-9]*$ ]] || exit 1 ;;
+        0/0/0/0) [[ -n ${1:-} || ${2:-} == 1 || ${2:-} == 2 ]] || exit 1 ;;
+        1/0/0/0) [[ $profile == rot13 && -z ${1:-} && ${2:-} == 1 ]] || exit 1 ;;
+        0/1/0/0) [[ $profile == rot13 && -z ${1:-} && ${2:-} == 2 ]] || exit 1 ;;
+        0/0/1/0) [[ $profile == rot13 && -z ${1:-} && ( ${2:-} == 2 || ${2:-} == 3 ) ]] || exit 1 ;;
         *) echo 'Invalid Windows I/O outcome' >&2; exit 1 ;;
     esac
     case ${1:-} in
@@ -257,7 +259,7 @@ verify_planned_visits() (
     require_visits anomalous_ny_vessel_serial_peer_entry 1
     require_visits "${profile}_entry" 1
     require_visits "${profile}_get_std_handle" 2
-    # Live input may have two deliveries even when both fit in 16 bytes.
+    # A stream has one successful read and one write per accepted line.
     local deliveries=$2
     if [[ $profile == rot13 ]]; then
         # Sleep precedes each WriteFile. A failed write exits immediately,
@@ -267,7 +269,8 @@ verify_planned_visits() (
         require_visits rot13_read_failed "$read_failed"
         require_visits rot13_write_failed "$write_failed"
         require_visits rot13_write_short "$write_short"
-        require_visits rot13_read_after_short "$((deliveries == 3))"
+        require_visits rot13_read_after_short "$((write_short && deliveries == 3))"
+        require_visits rot13_stream_read "$((stream * deliveries))"
         require_visits rot13_eof "$((1 - read_failed - write_failed))"
     else
         require_visits getkey_read_file 1
