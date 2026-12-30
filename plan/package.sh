@@ -30,9 +30,10 @@ prepare_planned_peer() (
         -e '/^\.global anomalous_ny_vessel_peer_entry$/,/^\.section \.bss\.ny_vessel_state/{ /^\.section \.bss\.ny_vessel_state/!d; }' \
         -e "s/^\\.set vessel_mailbox_address, .*/.set vessel_mailbox_address, 0x$mailbox/" \
         "$root/$vessel/entry.S" >"$source_root/$vessel/entry.S"
-    # Only ROT13 can receive an interrupted console call. Preserve the
+    # Only ROT13 can receive an interrupted or short write. Preserve the
     # generic acknowledgment for every other operation and profile.
     if [[ $profile == rot13 ]]; then
+        sed -i '1i.set anomalous_ny_compact_headers, 1' "$source_root/$vessel/entry.S"
         sed -i '/^anomalous_ny_vessel_console_return:$/,/^\.size anomalous_rite_console_write,/s/callq \.Lvessel_ack$/callq .Lrot13_console_ack/' "$source_root/$vessel/entry.S"
         [[ $(grep -Fc 'callq .Lrot13_console_ack' "$source_root/$vessel/entry.S") == 1 ]]
     fi
@@ -211,11 +212,11 @@ executed_blocks() {
 # its final submission and count only its own block of execution. Keep
 # both the original TCG log and the two slices used for counting.
 verify_planned_visits() (
-    local first last start submit name spans=7 read_failed=${3:-0} write_failed=${4:-0}
-    case $read_failed/$write_failed in
-        0/0) ;;
-        1/0) [[ $profile == rot13 && -z ${1:-} && ${2:-} == 1 ]] || exit 1 ;;
-        0/1) [[ $profile == rot13 && -z ${1:-} && ${2:-} == 2 ]] || exit 1 ;;
+    local first last start submit name spans=7 read_failed=${3:-0} write_failed=${4:-0} write_short=${5:-0}
+    case $read_failed/$write_failed/$write_short in
+        0/0/0) ;;
+        1/0/0) [[ $profile == rot13 && -z ${1:-} && ${2:-} == 1 ]] || exit 1 ;;
+        0/1/0|0/0/1) [[ $profile == rot13 && -z ${1:-} && ${2:-} == 2 ]] || exit 1 ;;
         *) echo 'Invalid Windows I/O outcome' >&2; exit 1 ;;
     esac
     case ${1:-} in
@@ -264,6 +265,7 @@ verify_planned_visits() (
         require_visits rot13_sleep "$deliveries"
         require_visits rot13_read_failed "$read_failed"
         require_visits rot13_write_failed "$write_failed"
+        require_visits rot13_write_short "$write_short"
         require_visits rot13_eof "$((1 - read_failed - write_failed))"
     else
         require_visits getkey_read_file 1

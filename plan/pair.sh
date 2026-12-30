@@ -61,7 +61,7 @@ verify_pair_refusal() {
         ny_vessel_peer_input_not_printable|ny_vessel_peer_input_length)
             reference=tcg-96M-control
             if [[ $scenario == pair ]]; then reference=tcg-96M-live-eof; fi
-            if [[ $scenario == write_failed ]]; then stop=peer.committed
+            if [[ $scenario == write_failed || $scenario == write_short ]]; then stop=peer.committed
             else stop=released; fi
             occurrence=1 ;;
         ny_plan_selection_early)
@@ -107,19 +107,24 @@ report_pair_member() (
 # record consecutively, using this boot's free frame count.
 require_filter_retirement() {
     local frames code=$((first_read_failed + first_write_failed)) deliveries=${counts[0]}
-    local count=$((3 + deliveries + code)) first=${keys[0]} next=${continuations[0]}
+    local count=$((3 + deliveries + code)) first=${keys[0]} next=${continuations[0]} attempted
     frames=$(sed -n '/"event":"kernel.memory.ready"/s/.*"free_frames":\([0-9]*\).*/\1/p' "$serial")
     [[ $frames =~ ^[1-9][0-9]*$ ]]
     [[ $(grep -Fc '"run":"peering"' "$serial") == 1 ]]
     [[ $(grep -Fc '"event":"kernel.ny_vessel.released"' "$serial") == 1 ]]
     [[ $(grep -Fc '"event":"kernel.ny_vessel.peer.failed"' "$serial") == "$code" ]]
     [[ $(grep -Fc '"event":"kernel.ny_vessel.peer.write_failed"' "$serial") == "$first_write_failed" ]]
-    [[ $(grep -Fc '"event":"kernel.ny_vessel.peer.committed"' "$serial") == "$((deliveries - first_write_failed))" ]]
+    [[ $(grep -Fc '"event":"kernel.ny_vessel.peer.write_short"' "$serial") == "$first_write_short" ]]
+    [[ $(grep -Fc '"event":"kernel.ny_vessel.peer.committed"' "$serial") == "$((deliveries - first_write_failed - first_write_short))" ]]
     {
         filter_commit_record 1 "$first"
         if (( first_write_failed )); then
             printf '{"schema":1,"event":"kernel.ny_vessel.peer.write_failed","level":"info","sequence":4,"status":"interrupted","bytes":0,"input_hex":"%s","attempted_hex":"%s","grant":37,"delivery_sequence":2}\r\n' \
                 "$(hex_text "$next")" "$(hex_text "$(expected_output "$next")")"
+        elif (( first_write_short )); then
+            attempted=$(expected_output "$next")
+            printf '{"schema":1,"event":"kernel.ny_vessel.peer.write_short","level":"info","sequence":4,"status":"ok","bytes":%d,"input_hex":"%s","attempted_hex":"%s","output_hex":"%s","grant":37,"delivery_sequence":2}\r\n' \
+                "$short_count" "$(hex_text "$next")" "$(hex_text "$attempted")" "$(hex_text "${attempted:0:short_count}")"
         elif (( deliveries == 2 )); then
             filter_commit_record 2 "$next"
         fi
@@ -145,7 +150,7 @@ boot_pair() (
     local profiles=("${1/live/rot13}" "${3/live/rot13}") continuations=('' '') counts=(0 0) outputs=()
     local first_failure= second_failure=$refusal rc=0 selection=pending input_error=0
     local scenario=${9:-pair} opening=NYP1 reply=prompt first_read_failed=0 first_write_failed=0
-    local supplied_reply=${10:-}
+    local supplied_reply=${10:-} short_count=${11:-0} first_write_short=0
     local pid in out plan_trace_range profile=getkey pin image_command
     local next_prompt='{"schema":1,"event":"kernel.ny_vessel.next","level":"info","protocol":"NYN1","launch":2}'
     cd "$run"
@@ -169,12 +174,15 @@ boot_pair() (
                 ny_vessel_peer_input_length) opening=NYP1; first_read_failed=0 ;;
                 ny_vessel_peer_input_not_printable) reply=prompt; first_read_failed=0 ;;
             esac ;;
-        write_failed|write_control)
+        write_failed|write_short|write_control)
             opening=NYF1
             reply=$scenario
             if [[ $visit_label == ny_vessel_peer_input_length_ordinary ]]; then opening=NYP1; fi
-            if [[ $scenario == write_failed && $refusal != ny_vessel_peer_input_* ]]; then
-                first_write_failed=1
+            if [[ $refusal != ny_vessel_peer_input_* ]]; then
+                case $scenario in
+                    write_failed) first_write_failed=1 ;;
+                    write_short) first_write_short=1 ;;
+                esac
             fi ;;
         *) exit 2 ;;
     esac
@@ -204,6 +212,9 @@ boot_pair() (
         if (( first_write_failed )); then
             (cd "$source_root" && "${xtask[@]}" verify-ny-write-failure-transcript "$run/$serial" \
                 "$2" "$supplied_reply" "$3" "$4" "${continuations[1]}")
+        elif (( first_write_short )); then
+            (cd "$source_root" && "${xtask[@]}" verify-ny-short-write-transcript "$run/$serial" \
+                "$2" "$supplied_reply" "$short_count" "$3" "$4" "${continuations[1]}")
         elif (( first_read_failed )); then
             (cd "$source_root" && "${xtask[@]}" verify-ny-failover-transcript "$run/$serial" \
                 "$2" "$3" "$4" "${continuations[1]}")
@@ -214,7 +225,7 @@ boot_pair() (
     fi
     if [[ $accel == tcg ]]; then
         verify_pair_visits "$trace" "$visit_label" "${profiles[0]}" "${counts[0]}" \
-            "${profiles[1]}" "${counts[1]}" "$refusal" "$first_read_failed" "$first_write_failed" >/dev/null
+            "${profiles[1]}" "${counts[1]}" "$refusal" "$first_read_failed" "$first_write_failed" "$first_write_short" >/dev/null
     fi
     if [[ -z $refusal ]]; then
         if (( input_error )); then exit 2; fi
@@ -277,21 +288,40 @@ smoke_failover() (
     done
 )
 
-# A write failure still consumes a complete, bounded second input. The
-# ordinary control delivers exactly the same bytes without the error tag.
-boot_write_failure() {
-    local scenario=write_failed
+# Both supervised write outcomes consume a complete, bounded second
+# input. The ordinary control delivers the same bytes without a tag.
+validate_write_reply() {
     if [[ -z $1 || ${#1} -gt 16 || $1 == *[![:print:]]* ||
           -z $2 || ${#2} -gt ${#1} || $2 == *[![:print:]]* ]]; then
         echo 'Expected printable input of 1–16 bytes and a nonempty reply no longer than the input.' >&2
         return 2
     fi
+    if [[ $# == 3 && ( ! $3 =~ ^([1-9]|1[0-5])$ || $3 -ge ${#2} ) ]]; then
+        echo 'Expected a positive decimal count smaller than the reply length.' >&2
+        return 2
+    fi
+}
+
+boot_write_failure() {
+    local scenario=write_failed
+    validate_write_reply "$1" "$2" || return 2
     case ${9:-} in
         '') ;;
         control) scenario=write_control ;;
         *) return 2 ;;
     esac
     boot_pair live "$1" "$3" "$4" "$5" "$6" "$7" "${8:-}" "$scenario" "$2"
+}
+
+boot_short_write() {
+    local scenario=write_short
+    validate_write_reply "$1" "$2" "$3" || return 2
+    case ${10:-} in
+        '') ;;
+        control) scenario=write_control ;;
+        *) return 2 ;;
+    esac
+    boot_pair live "$1" "$4" "$5" "$6" "$7" "$8" "${9:-}" "$scenario" "$2" "$3"
 }
 
 smoke_write_failure() (
@@ -316,5 +346,32 @@ smoke_write_failure() (
             ny_plan_selection_invalid_*) reason=ny_plan_selection_invalid ;;
         esac
         boot_write_failure AB CD getkey Z 96M tcg "$label" "$reason"
+    done
+)
+
+smoke_short_write() (
+    local label reason
+    cd "$run"
+    boot_short_write AB CD 1 getkey Z 96M tcg tcg-96M-key
+    boot_short_write 0123456789ABCDef ZYXWVUTSRQPONMLK 15 rot13 0123456789ABCDefZYXWVUTSRQPONMLK 320M tcg tcg-320M-filter
+    boot_short_write 'Hello, ' 'Ny!' 2 live Reset 320M tcg tcg-320M-live <<<'Again'
+    boot_short_write AB ' !' 1 live AB 96M tcg tcg-96M-live-eof </dev/null
+    boot_short_write AB CD 1 getkey Z 96M tcg tcg-96M-control '' control
+    printf 'NOP' | cmp - stdout-tcg-96M-key-1.bin
+    printf 'NOPQ' | cmp - stdout-tcg-96M-control-1.bin
+    printf 'Uryyb, Al' | cmp - stdout-tcg-320M-live-1.bin
+    printf 'ErfrgNtnva' | cmp - stdout-tcg-320M-live-2.bin
+    printf 'NO ' | cmp - stdout-tcg-96M-live-eof-1.bin
+    for label in ny_vessel_peer_input_not_printable ny_vessel_peer_input_length \
+                 ny_vessel_peer_input_length_zero ny_vessel_peer_input_length_ordinary \
+                 ny_vessel_peer_input_length_equal ny_vessel_peer_input_length_excess \
+                 ny_vessel_peer_input_length_empty ny_plan_selection_early \
+                 ny_plan_selection_invalid_phase ny_plan_declined ny_plan_trailer_invalid; do
+        reason=$label
+        case $label in
+            ny_vessel_peer_input_length_*) reason=ny_vessel_peer_input_length ;;
+            ny_plan_selection_invalid_*) reason=ny_plan_selection_invalid ;;
+        esac
+        boot_short_write AB CD 1 getkey Z 96M tcg "$label" "$reason"
     done
 )

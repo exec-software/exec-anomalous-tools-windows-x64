@@ -1,5 +1,6 @@
 # The pinned x64 filter receives one or two chunks before EOF, or one
-# chunk before a supervised read failure. The second write can also fail.
+# chunk before a supervised read failure. The second write can fail
+# or commit a nonempty prefix before EOF.
 .section .text.ny_vessel_rite,"ax",@progbits
 .p2align 4
 .set rot13_stack_top, anomalous_ny_vessel_entry + 0x8000
@@ -8,6 +9,7 @@
 .set rot13_capacity, 8192
 .set rot13_limit, 16
 .set rot13_read_failure_mode, 3
+.set rot13_short_mode, 0x100
 .global anomalous_ny_vessel_serial_peer_entry
 .type anomalous_ny_vessel_serial_peer_entry, @function
 anomalous_ny_vessel_serial_peer_entry:
@@ -91,6 +93,7 @@ rot13_write_file:
     movzbl rot13_completed(%rip), %eax
     movq anomalous_ny_vessel_mode(%rip), %r11
     cmpq $rot13_read_failure_mode, %r11
+    ja .Lshort_eof
     jne .Lread_count
     cmpl $1, %eax
     je rot13_read_failed
@@ -132,6 +135,21 @@ rot13_read_failed:
     # Return FALSE. The unmodified filter chooses its own exit status.
     xorl %eax, %eax
     retq
+
+.Lshort_eof:
+    # ROT13 reuses the returned DWORD as its next ReadFile capacity.
+    # Require the program to present the actual committed count.
+    cmpl $2, %eax
+    jne .Lvessel_invalid
+    subq $rot13_short_mode, %r11
+    jbe .Lvessel_invalid
+    cmpq $rot13_limit, %r11
+    jae .Lvessel_invalid
+    cmpq %r11, anomalous_ny_vessel_length(%rip)
+    jne .Lvessel_invalid
+    cmpl %r11d, %r8d
+    je rot13_eof
+    jmp .Lvessel_invalid
 
 rot13_eof:
     # The validated output count is already zero. No further native read.
@@ -179,7 +197,20 @@ rot13_write_returned:
     popq %rsi
     popq %rdi
     cmpq %rcx, %rax
-    jne rot13_write_failed
+    je .Lwritten
+    ja .Lvessel_invalid
+    testq %rax, %rax
+    jnz rot13_write_short
+rot13_write_failed:
+    # Leave the validated DWORD at zero and the write uncommitted.
+    # The original program handles FALSE and selects its own exit code.
+    xorl %eax, %eax
+    retq
+
+rot13_write_short:
+    # The private acknowledgment already checked the strict prefix.
+    movl %eax, %ecx
+.Lwritten:
     movb $0, rot13_pending(%rip)
     incb rot13_completed(%rip)
 .Lcount:
@@ -188,38 +219,49 @@ rot13_write_returned:
     movl $1, %eax
     retq
 
-rot13_write_failed:
-    # Leave the validated DWORD at zero and the write uncommitted.
-    # The original program handles FALSE and selects its own exit code.
-    xorl %eax, %eax
-    retq
-
 rot13_exit_process:
     movl %ecx, %eax
     movq %rax, anomalous_ny_vessel_status(%rip)
     leaq rot13_stack_top(%rip), %rsp
     jmp .Lvessel_exit
 
-# Follow the PE code on the executable page. The native-only section
-# extends onto the peer's read-only import page, so this adapter must
-# precede it. Ordinary acknowledgments keep the original validation.
+# The kernel publishes the tagged count only on the second commit.
+# Keep this adapter on the executable page after the PE. The native-only
+# section extends onto the peer's read-only import page.
 .section .text.ny_peer_ack,"ax",@progbits
 .set rite_status_interrupted, 6
 .Lrot13_console_ack:
+    cmpq $rot13_read_failure_mode, anomalous_ny_vessel_mode(%rip)
+    ja .Lshort_ack
     cmpw $rite_status_interrupted, rite_reply_status(%r15)
     jne .Lvessel_ack
+    cmpq $2, anomalous_ny_vessel_mode(%rip)
+    jne .Lvessel_invalid
     callq .Lvessel_envelope
+    callq .Lvessel_empty
+    xorl %edx, %edx
+    jmp .Lsecond_ack
+.Lshort_ack:
+    callq .Lvessel_ack
+    movq anomalous_ny_vessel_mode(%rip), %rdx
+    subq $rot13_short_mode, %rdx
+    jbe .Lack_invalid
+.Lsecond_ack:
     cmpq $4, rite_reply_sequence(%r15)
-    jne .Linterrupted_invalid
+    jne .Lack_invalid
     cmpb $1, rot13_completed(%rip)
-    jne .Linterrupted_invalid
-    cmpb $0, rot13_pending(%rip)
-    je .Linterrupted_invalid
-    # The native stub returns its saved length. An interrupted write
-    # has an empty reply and committed no bytes.
-    movq $0, anomalous_ny_vessel_length(%rip)
-    jmp .Lvessel_empty
-.Linterrupted_invalid:
+    jne .Lack_invalid
+    movzbl rot13_pending(%rip), %ecx
+    cmpl $rot13_limit, %ecx
+    ja .Lack_invalid
+    cmpq %rcx, anomalous_ny_vessel_length(%rip)
+    jne .Lack_invalid
+    cmpq %rcx, %rdx
+    jae .Lack_invalid
+    # The native stub returns this cell. Zero denotes interruption.
+    movq %rdx, anomalous_ny_vessel_length(%rip)
+    retq
+.Lack_invalid:
     jmp .Lvessel_invalid
 
 .section .bss.ny_vessel_state,"aw",@nobits

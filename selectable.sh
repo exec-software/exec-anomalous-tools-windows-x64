@@ -3,6 +3,10 @@
 # which one to use before offering any bytes of the selected executable.
 set -euo pipefail
 export LC_ALL=C
+root=$(cd "$(dirname "$0")/../.." && pwd -P)
+src=$(cd "$(dirname "$0")" && pwd -P)
+source "$src/plan/pair.sh"
+
 validate_input() {
     local limit
     case $1 in
@@ -19,30 +23,30 @@ validate_input() {
 
 mode=${1:-}
 case $mode in
-    image|smoke|pair-smoke|recover-smoke|failover-smoke|write-failure-smoke) [[ $# == 1 ]] || exit 2 ;;
-    pair|recover|failover|write-failure)
-        if [[ $mode == pair || $mode == write-failure ]]; then
-            [[ $# == 8 ]] || exit 2
-            if [[ $mode == write-failure ]]; then
-                validate_input live "$5"
-                validate_input live "$6"
-                if (( ${#6} > ${#5} )); then
-                    echo 'The reply cannot exceed the first input length.' >&2
-                    exit 2
-                fi
-            else
+    image|smoke|pair-smoke|recover-smoke|failover-smoke|write-failure-smoke|short-write-smoke) [[ $# == 1 ]] || exit 2 ;;
+    pair|recover|failover|write-failure|short-write)
+        case $mode in
+            pair)
+                [[ $# == 8 ]] || exit 2
                 validate_input "$5" "$6"
-            fi
-            validate_input "$7" "$8"
-        else
-            [[ $# == 7 ]] || exit 2
-            if [[ $mode == failover ]]; then
-                validate_input live "$5"
-            else
-                [[ $5 == getkey || $5 == rot13 ]] || exit 2
-            fi
-            validate_input "$6" "$7"
-        fi
+                validate_input "$7" "$8" ;;
+            write-failure)
+                [[ $# == 8 ]] || exit 2
+                validate_write_reply "$5" "$6"
+                validate_input "$7" "$8" ;;
+            short-write)
+                [[ $# == 9 ]] || exit 2
+                validate_write_reply "$5" "$6" "$7"
+                validate_input "$8" "$9" ;;
+            failover|recover)
+                [[ $# == 7 ]] || exit 2
+                if [[ $mode == failover ]]; then
+                    validate_input live "$5"
+                else
+                    [[ $5 == getkey || $5 == rot13 ]] || exit 2
+                fi
+                validate_input "$6" "$7" ;;
+        esac
         [[ -d $2 && -f $3 && -f $4 ]] || { echo 'Expected an image directory and both executable files.' >&2; exit 2; }
         bundle=$(realpath -e -- "$2")
         key_file=$(realpath -e -- "$3")
@@ -56,11 +60,9 @@ case $mode in
         [[ -d $2 && -f $4 ]] || { echo 'Expected an image directory and an executable file.' >&2; exit 2; }
         bundle=$(realpath -e -- "$2")
         file=$(realpath -e -- "$4") ;;
-    *) echo 'usage: selectable.sh image|smoke|pair-smoke|recover-smoke|failover-smoke|write-failure-smoke | launch IMAGE_DIR getkey|rot13|live EXE TEXT | pair IMAGE_DIR GETKEY_EXE ROT13_EXE MODE1 TEXT1 MODE2 TEXT2 | recover IMAGE_DIR GETKEY_EXE ROT13_EXE FIRST_PROFILE MODE TEXT | failover IMAGE_DIR GETKEY_EXE ROT13_EXE FIRST_TEXT MODE TEXT | write-failure IMAGE_DIR GETKEY_EXE ROT13_EXE FIRST_TEXT REPLY MODE TEXT' >&2; exit 2 ;;
+    *) echo 'usage: selectable.sh image|smoke|pair-smoke|recover-smoke|failover-smoke|write-failure-smoke|short-write-smoke | launch IMAGE_DIR getkey|rot13|live EXE TEXT | pair IMAGE_DIR GETKEY_EXE ROT13_EXE MODE1 TEXT1 MODE2 TEXT2 | recover IMAGE_DIR GETKEY_EXE ROT13_EXE FIRST_PROFILE MODE TEXT | failover IMAGE_DIR GETKEY_EXE ROT13_EXE FIRST_TEXT MODE TEXT | write-failure IMAGE_DIR GETKEY_EXE ROT13_EXE FIRST_TEXT REPLY MODE TEXT | short-write IMAGE_DIR GETKEY_EXE ROT13_EXE FIRST_TEXT REPLY COUNT MODE TEXT' >&2; exit 2 ;;
 esac
 
-root=$(cd "$(dirname "$0")/../.." && pwd -P)
-src=$root/tools/windows-x64
 source "$src/vessel.sh"
 source "$src/plan/selectable.sh"
 mkdir -p "$root/build/windows-x64"
@@ -96,7 +98,7 @@ stage_release() (
     acquire_release "$2"
 )
 
-if [[ $mode == pair || $mode == recover || $mode == failover || $mode == write-failure ]]; then
+if [[ $mode == pair || $mode == recover || $mode == failover || $mode == write-failure || $mode == short-write ]]; then
     stage_release getkey "$key_file"
     stage_release rot13 "$filter_file"
 elif [[ $mode == smoke || $mode == *-smoke ]]; then
@@ -162,8 +164,8 @@ if [[ $mode == recover || $mode == recover-smoke ]]; then
         smoke_recovery
     fi
 elif [[ $mode == pair || $mode == pair-smoke || $mode == failover || $mode == failover-smoke ||
-        $mode == write-failure || $mode == write-failure-smoke ]]; then
-    source "$src/plan/pair.sh"
+        $mode == write-failure || $mode == write-failure-smoke ||
+        $mode == short-write || $mode == short-write-smoke ]]; then
     case $mode in
         pair) boot_pair "$5" "$6" "$7" "$8" 96M tcg pair ;;
         pair-smoke) smoke_pairs ;;
@@ -171,6 +173,8 @@ elif [[ $mode == pair || $mode == pair-smoke || $mode == failover || $mode == fa
         failover-smoke) smoke_failover ;;
         write-failure) boot_write_failure "$5" "$6" "$7" "$8" 96M tcg write-failure ;;
         write-failure-smoke) smoke_write_failure ;;
+        short-write) boot_short_write "$5" "$6" "$7" "$8" "$9" 96M tcg short-write ;;
+        short-write-smoke) smoke_short_write ;;
     esac
 elif [[ $mode == smoke ]]; then
     run_profile getkey

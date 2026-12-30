@@ -7,7 +7,8 @@ any application runs. GetKey echoes one key and sets an exit code.
 ROT13 changes text in a writable buffer and reads again until EOF.
 After a [failed read](#launch-another-program-after-a-failed-read) or
 [failed write](#launch-another-program-after-a-failed-write), ROT13
-exits 1 and the guest can launch a fresh program.
+exits 1 and the guest can launch a fresh program. A [short write](#return-a-short-write)
+reports a successful prefix and lets ROT13 read again before exiting 0.
 Both run the publisher's original x64 instructions in a supervised
 user task. The guest needs no Windows installation or Wine. Separate
 [compiled console clients](#windows-console-handles) test independent
@@ -222,6 +223,45 @@ reply or an empty string for GetKey, buffered input or EOF.
 ```sh
 ./djinn run -- windows-x64-write-failure-smoke
 cargo xtask verify-ny-write-failure-transcript "$evidence/serial-tcg-96M-key.log" AB CD getkey Z ''
+```
+
+## Return a short write
+
+Use the selectable disk built with this revision. Give ROT13 two
+printable ASCII inputs and the number of bytes the device will accept
+on the second write. The first input takes 2–16 bytes. The reply takes
+2 bytes up to the length of the first. Use a positive decimal count
+strictly smaller than the reply length, without a sign or leading zeros.
+
+```sh
+./djinn run -- windows-x64-short-write "$image" /path/to/getkey.exe /path/to/rot13.exe AB CD 1 getkey Z
+./djinn run -- windows-x64-short-write "$image" /path/to/getkey.exe /path/to/rot13.exe 'Hello, ' 'Ny!' 2 live Reset
+```
+
+The first command prints `NOP`. ROT13 attempts `PQ` on the second write.
+The guest commits `P` and returns true with a byte count of 1. ROT13
+uses that count as its next read capacity. It observes EOF, exits 0
+and leaves the console ready for GetKey to echo `Z`. The second
+example prints `Uryyb, Al` and starts a fresh ROT13. Enter `Again`
+after `Erfrg` to get `ErfrgNtnva` from the second program.
+
+Only the first supervised live prompt under `NYF1` accepts `0xfd`,
+a one-byte accepted count, a one-byte reply length and that many bytes.
+The guest checks the full attempt, even the suffix that will never reach
+stdout. Its `peer.write_short` record includes the attempted bytes and
+the actual console prefix. The driver verifies that record, exit and
+retirement before it sends another file. The device limit is simulated
+and expires with the first program. The binding uses the Ny vessel's
+compact request headers to fit the existing two-page template.
+
+Set `evidence` to the directory printed by the smoke test. It covers
+four short writes, a full-write control and eleven rejected sessions.
+Replay expects the second program's live reply as its last argument.
+Pass an empty string for GetKey, buffered input or EOF.
+
+```sh
+./djinn run -- windows-x64-short-write-smoke
+cargo xtask verify-ny-short-write-transcript "$evidence/serial-tcg-96M-key.log" AB CD 1 getkey Z ''
 ```
 
 ## Run ROT13

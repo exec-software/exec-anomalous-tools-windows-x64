@@ -19,7 +19,7 @@ check_block_retries() (
 # against its own symbol tables with the ordinary planner/peer verifier.
 verify_pair_visits() (
     local log=blocks-$2.log label=$2 first=$3 second=$5 refusal=${7:-}
-    local entry resume gate boundary starts=9 first_read_failed=${8:-0} first_write_failed=${9:-0}
+    local entry resume first_gate second_gate boundary starts=9 first_read_failed=${8:-0} first_write_failed=${9:-0} first_write_short=${10:-0}
     # One planner and its speaking vessel, then (on success) another
     # planner and the complete six-run vessel suite. A refusal can also
     # end the session before the second planner, or just after it exits.
@@ -37,12 +37,15 @@ verify_pair_visits() (
     executed_blocks "$1" >"$log"
     entry=$(cd "$first" && symbol_address anomalous_ny_vessel_entry)
     [[ $entry == "$(cd "$second" && symbol_address anomalous_ny_vessel_entry)" ]]
+    # The compact ROT13 header changes its exit site. Identify the two-byte
+    # INT from each linked profile separately, including repeated launches.
     resume=$(cd "$first" && symbol_address anomalous_ny_vessel_exit_return)
-    [[ $resume =~ ^[0-9a-f]{16}$ && $resume == "$(cd "$second" && symbol_address anomalous_ny_vessel_exit_return)" ]]
-    # Both the peer and Ny end by returning from the register scrubber
-    # to the two-byte INT immediately before the inspected return address.
-    printf -v gate '%016x' "$((16#$resume - 2))"
-    boundary=$(awk -v start="/$entry/" -v gate="/$gate/" -v expected="$starts" '
+    [[ $resume =~ ^[0-9a-f]{16}$ ]]
+    printf -v first_gate '%016x' "$((16#$resume - 2))"
+    resume=$(cd "$second" && symbol_address anomalous_ny_vessel_exit_return)
+    [[ $resume =~ ^[0-9a-f]{16}$ ]]
+    printf -v second_gate '%016x' "$((16#$resume - 2))"
+    boundary=$(awk -v start="/$entry/" -v first="/$first_gate/" -v second="/$second_gate/" -v expected="$starts" '
         index($0, start) {
             if (remaining) invalid = 1
             runs++
@@ -52,7 +55,7 @@ verify_pair_visits() (
         # The planners have their own exit path. Check those separately.
         runs == 1 || runs == 3 { next }
         /^Trace / && !remaining { invalid = 1 }
-        index($0, gate) && --remaining == 0 && runs == 2 { end = NR }
+        index($0, (runs == 2 ? first : second)) && --remaining == 0 && runs == 2 { end = NR }
         END {
             if (invalid || remaining || !end || runs != expected) exit 1
             print end
@@ -61,9 +64,9 @@ verify_pair_visits() (
 
     local profile=$first visit_label=$label-1 trace=execution-$label-1.log
     head -n "$boundary" -- "$log" >"$first/$trace"
-    # Only the first launch can be offered an I/O error. Even when
-    # ROT13 is selected again, the new invocation must reach normal EOF.
-    (cd "$first" && verify_planned_visits '' "$4" "$first_read_failed" "$first_write_failed") | tee -a visits.txt
+    # Only the first launch can be offered an I/O error or a short write.
+    # A second ROT13 launch must return to full writes and ordinary EOF.
+    (cd "$first" && verify_planned_visits '' "$4" "$first_read_failed" "$first_write_failed" "$first_write_short") | tee -a visits.txt
     if (( starts == 2 )); then return 0; fi
 
     profile=$second

@@ -152,19 +152,31 @@ continue_filter() {
         read_failed) printf '\xff' >&"$in"; return ;;
         queued) printf '\xffNYN1\x01' >&"$in"; return ;;
         eof) printf '\0' >&"$in"; return ;;
-        write_failed|write_control)
+        write_failed|write_short|write_control)
             local tag= trailer=
-            case $visit_label in
-                ny_vessel_peer_input_length_ordinary) printf '\xfe' >&"$in"; return ;;
-                ny_vessel_peer_input_length_zero) printf '\xfe\0' >&"$in"; return ;;
-                ny_vessel_peer_input_length) printf '\xfe\x03' >&"$in"; return ;;
-                ny_vessel_peer_input_not_printable) printf '\xfe\x01\n' >&"$in"; return ;;
-                ny_plan_selection_early) trailer=$'NYN1\x01' ;;
+            case $2/$visit_label in
+                write_short/ny_vessel_peer_input_length_ordinary) printf '\xfd' >&"$in"; return ;;
+                write_short/ny_vessel_peer_input_length_zero) printf '\xfd\0\x02' >&"$in"; return ;;
+                write_short/ny_vessel_peer_input_length_equal) printf '\xfd\x02\x02' >&"$in"; return ;;
+                write_short/ny_vessel_peer_input_length_excess) printf '\xfd\x03\x02' >&"$in"; return ;;
+                write_short/ny_vessel_peer_input_length_empty) printf '\xfd\x01\0' >&"$in"; return ;;
+                write_short/ny_vessel_peer_input_length) printf '\xfd\x01\x03' >&"$in"; return ;;
+                write_short/ny_vessel_peer_input_not_printable) printf '\xfd\x01\x02C\n' >&"$in"; return ;;
+                write_failed/ny_vessel_peer_input_length_ordinary) printf '\xfe' >&"$in"; return ;;
+                write_failed/ny_vessel_peer_input_length_zero) printf '\xfe\0' >&"$in"; return ;;
+                write_failed/ny_vessel_peer_input_length) printf '\xfe\x03' >&"$in"; return ;;
+                write_failed/ny_vessel_peer_input_not_printable) printf '\xfe\x01\n' >&"$in"; return ;;
+                */ny_plan_selection_early) trailer=$'NYN1\x01' ;;
             esac
             second=$supplied_reply
             deliveries=2
             if [[ $2 == write_failed ]]; then
                 tag=$'\xfe'
+            elif [[ $2 == write_short ]]; then
+                # Send the accepted count and the complete second input.
+                # The output device commits only the transformed prefix.
+                printf -v tag '\xfd%b' "\\$(printf '%03o' "$short_count")"
+                expected+=$(expected_output "${second:0:short_count}")
             else
                 expected+=$(expected_output "$second")
             fi
@@ -303,7 +315,7 @@ report_peer() {
     actual_exit=$(sed -n '/"run":"peering"/s/.*"code":\([0-9]*\).*/\1/p' "$serial")
     if [[ $profile == rot13 ]]; then
         # The verifier checked each write separately. Reassemble stdout in commit order.
-        output_hex=$(sed -n '/"event":"kernel.ny_vessel.peer.committed"/s/.*"output_hex":"\([0-9a-f]*\)".*/\1/p' "$serial" | tr -d '\n')
+        output_hex=$(sed -nE '/"event":"kernel\.ny_vessel\.peer\.(committed|write_short)"/s/.*"output_hex":"([0-9a-f]*)".*/\1/p' "$serial" | tr -d '\n')
         [[ $output_hex =~ ^([0-9a-f]{2}){1,32}$ && $actual_exit == "${1:-0}" ]]
         printf -v output '%b' "$(printf '%s' "$output_hex" | sed 's/../\\x&/g')"
         [[ $output == "$expected" ]]
