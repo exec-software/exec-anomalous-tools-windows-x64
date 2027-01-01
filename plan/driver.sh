@@ -98,8 +98,10 @@ hex_text() {
 # All bytes share one deadline. An empty line or EOF closes the input.
 read_live_line() {
     local capacity=$1 deadline=$((SECONDS + 30)) byte remaining status
-    if [[ -t 0 || ${protocol:-} != NYL1 ]]; then
-        printf 'Next input (up to %d printable ASCII bytes, Enter for EOF): ' "$capacity" >&2
+    local unit=bytes
+    if (( capacity == 1 )); then unit=byte; fi
+    if [[ -t 0 || ${streaming:-0} == 0 ]]; then
+        printf 'Next input (up to %d printable ASCII %s, Enter for EOF): ' "$capacity" "$unit" >&2
     fi
     second=''
     if [[ -t 0 ]]; then
@@ -110,7 +112,7 @@ read_live_line() {
             return 2
         fi
         if [[ $second == *[![:print:]]* || ${#second} -gt $capacity ]]; then
-            echo "Expected at most $capacity printable ASCII bytes." >&2
+            echo "Expected at most $capacity printable ASCII $unit." >&2
             return 2
         fi
         return 0
@@ -127,7 +129,7 @@ read_live_line() {
         fi
         if (( status == 1 )) || [[ $byte == $'\n' ]]; then return 0; fi
         if [[ $byte != [[:print:]] || ${#second} -ge $capacity ]]; then
-            echo "Expected at most $capacity printable ASCII bytes." >&2
+            echo "Expected at most $capacity printable ASCII $unit." >&2
             return 2
         fi
         second+=$byte
@@ -272,7 +274,8 @@ start_peer_guest() {
 # Keep the full transcript across exchanges. A pair resumes after task
 # retirement. Recovery resumes only after a verified image refusal.
 exchange_peer() {
-    local protocol=$1 line
+    local protocol=$1 line streaming=0
+    if [[ $protocol == NYL1 || $protocol == NYT1 ]]; then streaming=1; fi
     local offer='{"schema":1,"event":"kernel.ny_vessel.select","level":"info","protocol":"NYS1","profiles":2}'
     local selected='{"schema":1,"event":"kernel.ny_vessel.selected","level":"info","profile":"'"$profile"'"}'
     local accepted='{"schema":1,"event":"kernel.ny_vessel.image.accepted","level":"info","transport":"com1","input_bytes":9864,"sha256":"'"$pin"'"}'
@@ -293,8 +296,12 @@ exchange_peer() {
             [[ $selection == refused ]] || { echo 'Premature retry prompt' >&2; exit 1; }
             selection=retry
             return
-        elif [[ ( $protocol == NYP1 || $protocol == NYF1 ) && ${line%$'\r'} == "$next_prompt" ]]; then
-            [[ $sent == $((2 + live)) ]] || { echo 'Premature second prompt' >&2; exit 1; }
+        elif [[ ( $protocol == NYP1 || $protocol == NYF1 || $protocol == NYT1 ) &&
+                ${line%$'\r'} == "$next_prompt" ]]; then
+            if (( sent != 2 + live || (streaming && !closed) )); then
+                echo 'Premature second prompt' >&2
+                exit 1
+            fi
             selection=next
             return
         elif [[ $selection == pending && ${line%$'\r'} == "$offer" ]]; then
@@ -314,7 +321,7 @@ exchange_peer() {
                 echo 'Unexpected admission of the first offer' >&2
                 exit 1
             fi
-            if [[ $protocol == NYL1 ]]; then
+            if (( streaming )); then
                 start_stream
                 sent=2
                 continue
@@ -338,7 +345,7 @@ exchange_peer() {
                 *) echo "Unexpected admission for $refusal" >&2; exit 1 ;;
             esac
             sent=2
-        elif [[ $protocol == NYL1 && $line == *'"event":"kernel.ny_vessel.peer.stream"'* ]]; then
+        elif [[ $streaming == 1 && $line == *'"event":"kernel.ny_vessel.peer.stream"'* ]]; then
             continue_stream "${line%$'\r'}"
         elif (( live )) && [[ $line == *'kernel.ny_vessel.peer.waiting'* ]]; then
             if [[ $live == 2 && $sent == 3 ]]; then

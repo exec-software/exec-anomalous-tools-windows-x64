@@ -1,5 +1,5 @@
-# A live ROT13 stream owns one guest and one application until EOF. Only
-# the current line and its counters stay in Bash. Save the history on disk.
+# One ROT13 instance owns the stream until EOF. Keep only its current
+# line and counters in Bash and save the full history on disk.
 start_stream() {
     local tag trailer=
     printf '%s\n' "$key" >"$input_file"
@@ -43,6 +43,7 @@ continue_stream() {
     # Refusal fixtures deliberately break the wire protocol after the
     # indicated commit. No malformed line is added to the input history.
     case $refusal/$deliveries in
+        ny_plan_selection_early/4) printf '\0NYN1\x01' >&"$in"; closed=1; return ;;
         ny_vessel_peer_input_length/4) printf '\x02' >&"$in"; closed=1; return ;;
         ny_vessel_peer_input_not_printable/1) printf '\x01\n' >&"$in"; closed=1; return ;;
         ny_vessel_peer_input_failed/1) printf '\x02A' >&"$in"; closed=1; return ;;
@@ -88,7 +89,7 @@ boot_stream() (
     local trace=execution-$visit_label.log serial=serial-$visit_label.log plan_trace_range
     local input_file=input-$visit_label.txt output_file=stdout-$visit_label.bin
     local pid in out rc=0 selection=pending sent=0 live=0 deliveries=1 second= closed=0 input_error=0
-    local bytes byte_unit=bytes write_unit=writes
+    local write_unit=writes
     cd "$run"
     source "$src/plan/driver.sh"
     (cd rot13 && sha256sum --status -c rot13.sha256)
@@ -111,20 +112,24 @@ boot_stream() (
         [[ $rc == 33 ]] || { echo "QEMU failed for $visit_label with status $rc" >&2; exit 1; }
         (cd "$source_root" && "${xtask[@]}" verify-ny-stream-transcript "$run/$serial" "$run/$input_file")
         grep -Fq "\"image_bytes\":$(stat -c %s rot13/vessel_rx.bin)," "$serial"
-        tr -d '\n' <"$input_file" | tr 'A-Za-z' 'N-ZA-Mn-za-m' | cmp - "$output_file"
     fi
     if [[ $accel == tcg ]]; then
         executed_blocks "$trace" >"rot13/blocks-$visit_label.log"
         (cd rot13 && trace=blocks-$visit_label.log verify_planned_visits '' "$deliveries" 0 0 0 1) >>visits.txt
     fi
     if (( input_error )); then exit 2; fi
-    if [[ -z $refusal ]]; then
-        bytes=$(stat -c %s "$output_file")
-        if (( bytes == 1 )); then byte_unit=byte; fi
-        printf 'ROT13 (%s %s) committed %d %s in %d %s and exited 0\n' \
-            "$accel" "$memory" "$bytes" "$byte_unit" "$deliveries" "$write_unit" | tee -a results.txt
-    fi
+    if [[ -z $refusal ]]; then report_stream "$deliveries"; fi
 )
+
+report_stream() {
+    local deliveries=$1 bytes byte_unit=bytes write_unit=writes
+    tr -d '\n' <"$input_file" | tr 'A-Za-z' 'N-ZA-Mn-za-m' | cmp - "$output_file"
+    bytes=$(stat -c %s "$output_file")
+    if (( bytes == 1 )); then byte_unit=byte; fi
+    if (( deliveries == 1 )); then write_unit=write; fi
+    printf 'ROT13 (%s %s) committed %d %s in %d %s and exited 0\n' \
+        "$accel" "$memory" "$bytes" "$byte_unit" "$deliveries" "$write_unit" | tee -a results.txt
+}
 
 stream_cases() (
     local accel=$1 i
@@ -149,4 +154,42 @@ smoke_stream() (
         boot_stream AB 96M tcg "$refusal" "$refusal" </dev/null
     done
     boot_stream 'Hello, ' 96M tcg ny_vessel_peer_input_length ny_vessel_peer_input_length <<<$'Ny!\nAB\nC'
+)
+
+# A blank line ends only the stream. A fresh live program can read its
+# own reply from the same host input after its first verified write.
+boot_stream_relaunch() {
+    boot_pair rot13 "$1" "$2" "$3" "$4" "$5" "$6" "${7:-}" stream
+}
+
+stream_relaunch_cases() (
+    local accel=$1 i
+    cd "$run"
+    boot_stream_relaunch 'Hello, ' getkey Z 96M "$accel" "$accel-96M-key" <<<$'Ny!\nAB\nC'
+    # The first task ended with capacity one. The new one must accept
+    # two full chunks, including a separate reply after the blank line.
+    boot_stream_relaunch 'Hello, ' live 0123456789ABCDef 320M "$accel" "$accel-320M-live" \
+        <<<$'Ny!\nAB\nC\n\nZYXWVUTSRQPONMLK'
+    boot_stream_relaunch AB rot13 0123456789ABCDefZYXWVUTSRQPONMLK 96M "$accel" "$accel-96M-filter" </dev/null
+    for ((i=0; i<256; i++)); do printf 'A\n'; done |
+        boot_stream_relaunch A live Reset 320M "$accel" "$accel-320M-long"
+    printf 'Uryyb, Al!NOP' | cmp - "stdout-$accel-96M-key-1.bin"
+    printf 'Uryyb, Al!NOP' | cmp - "stdout-$accel-320M-live-1.bin"
+    printf '0123456789NOPQrsMLKJIHGFEDCBAZYX' | cmp - "stdout-$accel-320M-live-2.bin"
+    printf 'NO' | cmp - "stdout-$accel-96M-filter-1.bin"
+    cmp "stdout-$accel-320M-live-2.bin" "stdout-$accel-96M-filter-2.bin"
+    printf '%0257d' 0 | tr 0 N | cmp - "stdout-$accel-320M-long-1.bin"
+    printf 'Erfrg' | cmp - "stdout-$accel-320M-long-2.bin"
+)
+
+smoke_stream_relaunch() (
+    local label reason
+    cd "$run"
+    stream_relaunch_cases tcg
+    for label in ny_vessel_peer_input_length ny_plan_selection_early \
+                 ny_plan_selection_invalid_stream ny_plan_selection_invalid_relaunch ny_plan_declined; do
+        reason=$label
+        if [[ $label == ny_plan_selection_invalid_* ]]; then reason=ny_plan_selection_invalid; fi
+        boot_stream_relaunch 'Hello, ' getkey Z 96M tcg "$label" "$reason" <<<$'Ny!\nAB\nC'
+    done
 )

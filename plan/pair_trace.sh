@@ -20,6 +20,7 @@ check_block_retries() (
 verify_pair_visits() (
     local log=blocks-$2.log label=$2 first=$3 second=$5 refusal=${7:-}
     local entry resume first_gate second_gate boundary starts=9 first_read_failed=${8:-0} first_write_failed=${9:-0} first_write_short=${10:-0}
+    local first_stream=${11:-0}
     # One planner and its speaking vessel, then (on success) another
     # planner and the complete six-run vessel suite. A refusal can also
     # end the session before the second planner, or just after it exits.
@@ -67,7 +68,7 @@ verify_pair_visits() (
     head -n "$boundary" -- "$log" >"$first/$trace"
     # Only the first launch can be offered an I/O error or a short write.
     # A second ROT13 launch must return to full writes and ordinary EOF.
-    (cd "$first" && verify_planned_visits '' "$4" "$first_read_failed" "$first_write_failed" "$first_write_short") | tee -a visits.txt
+    (cd "$first" && verify_planned_visits '' "$4" "$first_read_failed" "$first_write_failed" "$first_write_short" "$first_stream") | tee -a visits.txt
     if (( starts == 2 )); then return 0; fi
 
     profile=$second

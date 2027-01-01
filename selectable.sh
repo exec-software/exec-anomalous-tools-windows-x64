@@ -16,15 +16,19 @@ validate_input() {
         *) echo 'Expected getkey, rot13 or live.' >&2; exit 2 ;;
     esac
     if [[ -z $2 || ${#2} -gt $limit || $2 == *[![:print:]]* ]]; then
-        echo "Expected 1 to $limit printable ASCII bytes." >&2
+        if [[ $limit == 1 ]]; then
+            echo "Expected one printable ASCII byte." >&2
+        else
+            echo "Expected 1 to $limit printable ASCII bytes." >&2
+        fi
         exit 2
     fi
 }
 
 mode=${1:-}
 case $mode in
-    image|smoke|pair-smoke|recover-smoke|failover-smoke|write-failure-smoke|short-write-smoke|short-continue-smoke|stream-smoke) [[ $# == 1 ]] || exit 2 ;;
-    pair|recover|failover|write-failure|short-write|short-continue)
+    image|smoke|pair-smoke|recover-smoke|failover-smoke|write-failure-smoke|short-write-smoke|short-continue-smoke|stream-smoke|stream-relaunch-smoke) [[ $# == 1 ]] || exit 2 ;;
+    pair|recover|failover|write-failure|short-write|short-continue|stream-relaunch)
         case $mode in
             pair)
                 [[ $# == 8 ]] || exit 2
@@ -42,9 +46,9 @@ case $mode in
                 [[ $# == 10 ]] || exit 2
                 validate_write_reply "$5" "$6" "$7" "$8"
                 validate_input "$9" "${10}" ;;
-            failover|recover)
+            stream-relaunch|failover|recover)
                 [[ $# == 7 ]] || exit 2
-                if [[ $mode == failover ]]; then
+                if [[ $mode == failover || $mode == stream-relaunch ]]; then
                     validate_input live "$5"
                 else
                     [[ $5 == getkey || $5 == rot13 ]] || exit 2
@@ -71,7 +75,7 @@ case $mode in
         [[ -d $2 && -f $4 ]] || { echo 'Expected an image directory and an executable file.' >&2; exit 2; }
         bundle=$(realpath -e -- "$2")
         file=$(realpath -e -- "$4") ;;
-    *) echo 'usage: selectable.sh image|smoke|pair-smoke|recover-smoke|failover-smoke|write-failure-smoke|short-write-smoke|short-continue-smoke|stream-smoke | stream IMAGE_DIR ROT13_EXE FIRST | launch IMAGE_DIR getkey|rot13|live EXE TEXT | pair IMAGE_DIR GETKEY_EXE ROT13_EXE MODE1 TEXT1 MODE2 TEXT2 | recover IMAGE_DIR GETKEY_EXE ROT13_EXE FIRST_PROFILE MODE TEXT | failover IMAGE_DIR GETKEY_EXE ROT13_EXE FIRST_TEXT MODE TEXT | write-failure IMAGE_DIR GETKEY_EXE ROT13_EXE FIRST_TEXT REPLY MODE TEXT | short-write IMAGE_DIR GETKEY_EXE ROT13_EXE FIRST_TEXT REPLY COUNT MODE TEXT | short-continue IMAGE_DIR GETKEY_EXE ROT13_EXE FIRST_TEXT REPLY COUNT NEXT MODE TEXT' >&2; exit 2 ;;
+    *) echo 'usage: selectable.sh image|smoke|pair-smoke|recover-smoke|failover-smoke|write-failure-smoke|short-write-smoke|short-continue-smoke|stream-smoke|stream-relaunch-smoke | stream IMAGE_DIR ROT13_EXE FIRST | stream-relaunch IMAGE_DIR GETKEY_EXE ROT13_EXE FIRST MODE TEXT | launch IMAGE_DIR getkey|rot13|live EXE TEXT | pair IMAGE_DIR GETKEY_EXE ROT13_EXE MODE1 TEXT1 MODE2 TEXT2 | recover IMAGE_DIR GETKEY_EXE ROT13_EXE FIRST_PROFILE MODE TEXT | failover IMAGE_DIR GETKEY_EXE ROT13_EXE FIRST_TEXT MODE TEXT | write-failure IMAGE_DIR GETKEY_EXE ROT13_EXE FIRST_TEXT REPLY MODE TEXT | short-write IMAGE_DIR GETKEY_EXE ROT13_EXE FIRST_TEXT REPLY COUNT MODE TEXT | short-continue IMAGE_DIR GETKEY_EXE ROT13_EXE FIRST_TEXT REPLY COUNT NEXT MODE TEXT' >&2; exit 2 ;;
 esac
 
 source "$src/vessel.sh"
@@ -110,7 +114,7 @@ stage_release() (
 )
 
 if [[ $mode == pair || $mode == recover || $mode == failover || $mode == write-failure ||
-      $mode == short-write || $mode == short-continue ]]; then
+      $mode == short-write || $mode == short-continue || $mode == stream-relaunch ]]; then
     stage_release getkey "$key_file"
     stage_release rot13 "$filter_file"
 elif [[ $mode == stream-smoke ]]; then
@@ -170,13 +174,15 @@ run_profile() (
     sha256sum --status -c "$profile.sha256"
 )
 
-if [[ $mode == stream || $mode == stream-smoke ]]; then
+if [[ $mode == stream || $mode == stream-smoke ||
+      $mode == stream-relaunch || $mode == stream-relaunch-smoke ]]; then
     source "$src/plan/stream.sh"
-    if [[ $mode == stream ]]; then
-        boot_stream "$4" 96M tcg stream
-    else
-        smoke_stream
-    fi
+    case $mode in
+        stream) boot_stream "$4" 96M tcg stream ;;
+        stream-smoke) smoke_stream ;;
+        stream-relaunch) boot_stream_relaunch "$5" "$6" "$7" 96M tcg stream-relaunch ;;
+        stream-relaunch-smoke) smoke_stream_relaunch ;;
+    esac
 elif [[ $mode == recover || $mode == recover-smoke ]]; then
     source "$src/plan/recovery.sh"
     if [[ $mode == recover ]]; then

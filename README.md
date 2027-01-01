@@ -6,6 +6,8 @@ mode lets the guest refuse a file and ask for a fresh selection before
 any application runs. GetKey echoes one key and sets an exit code.
 ROT13 changes text in a writable buffer. It can [keep reading](#stream-rot13-until-eof)
 until you close its input, with no delivery count set at launch.
+After EOF you can [launch another program](#launch-another-program-after-stream-eof)
+in the same boot.
 After a [failed read](#launch-another-program-after-a-failed-read) or
 [failed write](#launch-another-program-after-a-failed-write), ROT13
 exits 1 and the guest can launch a fresh program. A [short write](#return-a-short-write)
@@ -305,6 +307,50 @@ first chunk and one LF after each accepted chunk.
 ./djinn run -- windows-x64-stream-smoke
 cargo xtask verify-ny-stream-transcript "$evidence/serial-tcg-96M-shrink.log" "$evidence/input-tcg-96M-shrink.txt"
 ```
+
+## Launch another program after stream EOF
+
+Use the [selectable image](#choose-a-program-after-boot)
+and local copies of both published x64 executables. Supply the first
+ROT13 chunk, then the second program's mode and initial input. Send the
+rest of the stream as in [stream mode](#stream-rot13-until-eof).
+A blank line or end of input closes the first program's input.
+
+```sh
+printf 'Ny!\nAB\nC\n' | ./djinn run -- windows-x64-stream-relaunch "$image" /path/to/getkey.exe /path/to/rot13.exe 'Hello, ' getkey Z
+printf 'Ny!\nAB\nC\n\nZYXWVUTSRQPONMLK\n' | ./djinn run -- windows-x64-stream-relaunch "$image" /path/to/getkey.exe /path/to/rot13.exe 'Hello, ' live 0123456789ABCDef
+```
+
+Both examples print `Uryyb, Al!NOP` before ROT13 exits 0. The driver
+waits for the guest to release the first tasks and request a new
+selection before sending the next executable. The first example runs
+GetKey, which echoes `Z` and exits 122.
+
+In the second example the blank line separates the two programs.
+The first ROT13 finishes with a one-byte read limit. The fresh ROT13
+takes a full 16-byte chunk, writes its result and accepts a separate
+16-byte reply. Its output is `0123456789NOPQrsMLKJIHGFEDCBAZYX`.
+Use `rot13` in place of `live` for up to 32 buffered bytes and no reply.
+Use `getkey` with one printable ASCII byte. A failed first stream or
+premature selection ends the session without starting another program.
+
+Set `ANOMALOUS_GETKEY_EXE` and `ANOMALOUS_ROT13_EXE` to use local
+executables for the smoke test. Set `evidence` to the directory it
+prints. The verifier reads the first stream's input history. Its final
+three arguments describe the second launch, with an empty reply for
+GetKey, buffered input or immediate EOF.
+
+```sh
+./djinn run -- windows-x64-stream-relaunch-smoke
+cargo xtask verify-ny-stream-relaunch-transcript "$evidence/serial-tcg-96M-key.log" "$evidence/input-tcg-96M-key.txt" getkey Z ''
+cargo xtask verify-ny-stream-relaunch-transcript "$evidence/serial-tcg-320M-live.log" "$evidence/input-tcg-320M-live.txt" live 0123456789ABCDef ZYXWVUTSRQPONMLK
+```
+
+The launch command keeps the stream output in
+`stdout-stream-relaunch-1.bin`. A second ROT13 instance writes to
+`stdout-stream-relaunch-2.bin`. The two programs share a serial log.
+The smoke test covers both replacements, a buffered second launch,
+257 stream writes and five refused exchanges.
 
 ## Read after a short write
 

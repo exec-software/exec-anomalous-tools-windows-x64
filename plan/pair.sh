@@ -5,6 +5,8 @@ source "$src/plan/pair_trace.sh"
 
 send_next_selection() {
     case $visit_label in
+        ny_plan_selection_invalid_stream) printf 'NYL1\x02' ;;
+        ny_plan_selection_invalid_relaunch) printf 'NYT1\x02' ;;
         ny_plan_selection_invalid_single) printf 'NYS1\x02' ;;
         ny_plan_selection_invalid_pair) printf 'NYP1\x02' ;;
         ny_plan_selection_invalid_version) printf 'NYN2\x02' ;;
@@ -20,9 +22,12 @@ send_next_selection() {
 exchange_pair_member() {
     local index=$1 protocol=$2 refusal=$3
     local profile=${profiles[index]} key=${keys[index]} live=0 second= sent=0 deliveries=1
-    local expected application=$profile/$profile.exe pin image_command
+    local expected= application=$profile/$profile.exe pin image_command closed=0
     source "$src/plan/package.sh"
-    if [[ $profile == rot13 ]]; then
+    if [[ $protocol == NYT1 ]]; then
+        # Each write is checked and saved while the stream is live.
+        [[ $profile == rot13 && $index == 0 ]]
+    elif [[ $profile == rot13 ]]; then
         expected=$(expected_output "$key")
         if [[ ${modes[index]} == live ]]; then
             # Number of replies required before the next selection.
@@ -67,6 +72,7 @@ verify_pair_refusal() {
             reference=tcg-96M-control
             case $scenario in
                 pair) reference=tcg-96M-live-eof; stop=released ;;
+                stream) reference=tcg-96M-key; stop=released ;;
                 write_failed|write_short) stop=peer.committed ;;
                 write_continue)
                     if [[ $visit_label == ny_vessel_peer_input_length_ordinary ]]; then
@@ -109,9 +115,13 @@ report_pair_member() (
     fi
     grep -Fq "\"image_bytes\":$(stat -c %s "$profile/vessel_rx.bin")," "$part"
     if [[ $profile == getkey ]]; then input=$(printf '%d' "'${keys[index]}"); fi
-    serial=$part
-    visit_label=$visit_label-$((index + 1))
-    report_peer "${2:-0}"
+    if (( index == 0 && first_stream )); then
+        report_stream "${counts[0]}"
+    else
+        serial=$part
+        visit_label=$visit_label-$((index + 1))
+        report_peer "${2:-0}"
+    fi
 )
 
 # Never offer a second program on the strength of the prompt alone.
@@ -127,9 +137,23 @@ require_filter_retirement() {
     [[ $(grep -Fc '"event":"kernel.ny_vessel.peer.failed"' "$serial") == "$code" ]]
     [[ $(grep -Fc '"event":"kernel.ny_vessel.peer.write_failed"' "$serial") == "$first_write_failed" ]]
     [[ $(grep -Fc '"event":"kernel.ny_vessel.peer.write_short"' "$serial") == "$first_write_short" ]]
-    [[ $(grep -Fc '"event":"kernel.ny_vessel.peer.committed"' "$serial") == "$((deliveries - first_write_failed - first_write_short))" ]]
+    local commits=$((deliveries - first_write_failed - first_write_short))
+    if (( first_stream )); then
+        # Every delivery was already checked at its prompt. Only the
+        # cumulative close, exit, release and next prompt remain.
+        commits=0
+        count=4
+        [[ $(grep -Fc '"event":"kernel.ny_vessel.peer.stream"' "$serial") == "$deliveries" ]]
+        [[ $(grep -Fc '"event":"kernel.ny_vessel.peer.stream_closed"' "$serial") == 1 ]]
+    fi
+    [[ $(grep -Fc '"event":"kernel.ny_vessel.peer.committed"' "$serial") == "$commits" ]]
     {
-        filter_commit_record 1 "$first"
+        if (( first_stream )); then
+            printf '{"schema":1,"event":"kernel.ny_vessel.peer.stream_closed","level":"info","sequence":%d,"status":"ok","bytes":%d,"deliveries":%d,"grant":37}\r\n' \
+                "$((2 * deliveries))" "$(stat -c %s "$output_file")" "$deliveries"
+        else
+            filter_commit_record 1 "$first"
+        fi
         if (( first_write_failed )); then
             printf '{"schema":1,"event":"kernel.ny_vessel.peer.write_failed","level":"info","sequence":4,"status":"interrupted","bytes":0,"input_hex":"%s","attempted_hex":"%s","grant":37,"delivery_sequence":2}\r\n' \
                 "$(hex_text "$next")" "$(hex_text "$(expected_output "$next")")"
@@ -138,7 +162,7 @@ require_filter_retirement() {
             printf '{"schema":1,"event":"kernel.ny_vessel.peer.write_short","level":"info","sequence":4,"status":"ok","bytes":%d,"input_hex":"%s","attempted_hex":"%s","output_hex":"%s","grant":37,"delivery_sequence":2}\r\n' \
                 "$short_count" "$(hex_text "$next")" "$(hex_text "$attempted")" "$(hex_text "${attempted:0:short_count}")"
             if (( deliveries == 3 )); then filter_commit_record 3 "$supplied_next"; fi
-        elif (( deliveries == 2 )); then
+        elif (( !first_stream && deliveries == 2 )); then
             filter_commit_record 2 "$next"
         fi
         printf '{"schema":1,"event":"kernel.ny_vessel.exited","level":"info","sequence":%d,"status":"ok","run":"peering","code":%d,"returned_from_ny":false}\r\n' "$((2 * deliveries + 1))" "$code"
@@ -165,6 +189,7 @@ boot_pair() (
     local scenario=${9:-pair} opening=NYP1 reply=prompt first_read_failed=0 first_write_failed=0
     local supplied_reply=${10:-} short_count=${11:-0} supplied_next=${12:-} first_write_short=0
     local pid in out plan_trace_range profile=getkey pin image_command
+    local first_stream=0 lifetime=120 input_file=input-$visit_label.txt output_file=stdout-$visit_label-1.bin
     local next_prompt='{"schema":1,"event":"kernel.ny_vessel.next","level":"info","protocol":"NYN1","launch":2}'
     cd "$run"
     source "$src/plan/driver.sh"
@@ -176,6 +201,7 @@ boot_pair() (
     fi
     case $scenario in
         pair) ;;
+        stream) opening=NYT1; first_stream=1; lifetime=0 ;;
         eof) opening=NYF1; reply=eof ;;
         failure)
             opening=NYF1
@@ -207,12 +233,12 @@ boot_pair() (
             first_failure=$refusal
             second_failure= ;;
     esac
-    start_peer_guest
+    start_peer_guest "$lifetime"
     exchange_pair_member 0 "$opening" "$first_failure" "$reply"
     if [[ -z $first_failure ]]; then
         [[ $selection == next ]] || { echo "Missing handoff in $run/$serial" >&2; exit 1; }
+        if [[ $opening == NYF1 || $opening == NYT1 ]]; then require_filter_retirement; fi
         if (( input_error )); then exit 2; fi
-        if [[ $opening == NYF1 ]]; then require_filter_retirement; fi
         exchange_pair_member 1 NYN1 "$second_failure"
     elif [[ $selection == next ]]; then
         echo 'Unexpected handoff after failed first launch' >&2
@@ -225,7 +251,10 @@ boot_pair() (
         verify_pair_refusal
     else
         [[ $rc == 33 ]] || { echo "QEMU failed for $visit_label with status $rc" >&2; exit 1; }
-        if (( first_write_failed )); then
+        if (( first_stream )); then
+            (cd "$source_root" && "${xtask[@]}" verify-ny-stream-relaunch-transcript "$run/$serial" \
+                "$run/$input_file" "$3" "$4" "${continuations[1]}")
+        elif (( first_write_failed )); then
             (cd "$source_root" && "${xtask[@]}" verify-ny-write-failure-transcript "$run/$serial" \
                 "$2" "$supplied_reply" "$3" "$4" "${continuations[1]}")
         elif [[ $scenario == write_continue ]]; then
@@ -244,7 +273,7 @@ boot_pair() (
     fi
     if [[ $accel == tcg ]]; then
         verify_pair_visits "$trace" "$visit_label" "${profiles[0]}" "${counts[0]}" \
-            "${profiles[1]}" "${counts[1]}" "$refusal" "$first_read_failed" "$first_write_failed" "$first_write_short" >/dev/null
+            "${profiles[1]}" "${counts[1]}" "$refusal" "$first_read_failed" "$first_write_failed" "$first_write_short" "$first_stream" >/dev/null
     fi
     if [[ -z $refusal ]]; then
         if (( input_error )); then exit 2; fi
