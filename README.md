@@ -7,6 +7,7 @@ any application runs. GetKey echoes one key and sets an exit code.
 ROT13 changes text in a writable buffer. It can [keep reading](#stream-rot13-until-eof)
 until you close its input, with no delivery count set at launch.
 After EOF you can [launch another program](#launch-another-program-after-stream-eof)
+or [start a new ROT13 stream](#run-two-independent-rot13-streams)
 in the same boot.
 After a [failed read](#launch-another-program-after-a-failed-read) or
 [failed write](#launch-another-program-after-a-failed-write), ROT13
@@ -336,9 +337,9 @@ premature selection ends the session without starting another program.
 
 Set `ANOMALOUS_GETKEY_EXE` and `ANOMALOUS_ROT13_EXE` to use local
 executables for the smoke test. Set `evidence` to the directory it
-prints. The verifier reads the first stream's input history. Its final
-three arguments describe the second launch, with an empty reply for
-GetKey, buffered input or immediate EOF.
+prints. For these examples the verifier reads the first stream's input
+history. Its final three arguments describe the second launch, with an
+empty reply for GetKey, buffered input or immediate EOF.
 
 ```sh
 ./djinn run -- windows-x64-stream-relaunch-smoke
@@ -349,8 +350,46 @@ cargo xtask verify-ny-stream-relaunch-transcript "$evidence/serial-tcg-320M-live
 The launch command keeps the stream output in
 `stdout-stream-relaunch-1.bin`. A second ROT13 instance writes to
 `stdout-stream-relaunch-2.bin`. The two programs share a serial log.
-The smoke test covers both replacements, a buffered second launch,
-257 stream writes and five refused exchanges.
+The smoke test also checks two independent streams and eight refused
+exchanges.
+
+## Run two independent ROT13 streams
+
+Use `stream` as the second mode to keep reading after each write in
+both programs. Pass each program's first chunk on the command line.
+The blank line in the pipe closes the first stream. Lines after that
+blank line go to the second program as it requests them.
+
+```sh
+printf 'Ny!\nAB\nC\n\nZYXWVUTSRQPONMLK\nNy!\nA\n' | ./djinn run -- windows-x64-stream-relaunch "$image" /path/to/getkey.exe /path/to/rot13.exe 'Hello, ' stream 0123456789ABCDef
+```
+
+The first ROT13 writes `Uryyb, Al!NOP` and reaches EOF with a one-byte
+read limit. After release, Anomalous loads the same file again. The
+new process starts at delivery one and can read 16 bytes. It writes
+`0123456789NOPQrsMLKJIHGFEDCBAZYXAl!N` in four chunks and exits 0.
+A blank line or EOF closes this second stream and ends the session.
+With empty stdin, both programs process just their initial chunks.
+
+The host opens the first stream with `NYT1` and profile 2. Only after
+confirming retirement and receiving the next selection prompt does it
+send `NYU1` and profile 2. The second launch has its own planner,
+input history and output file. Each stream follows the
+[same input limits](#stream-rot13-until-eof).
+
+Use the smoke test's evidence directory to replay the two histories.
+Each contains one LF-terminated line per accepted chunk. Neither
+contains an EOF delimiter.
+
+```sh
+cargo xtask verify-ny-stream-pair-transcript "$evidence/serial-tcg-96M-dual.log" "$evidence/input-tcg-96M-dual-1.txt" "$evidence/input-tcg-96M-dual-2.txt"
+```
+
+The smoke test also runs 257 writes followed by 259 in a fresh process.
+It checks that a wrong profile cannot start a second stream. Oversized
+and nonprintable replies in the second stream preserve all committed
+output and stop the session after the guest releases the second pair
+of tasks.
 
 ## Read after a short write
 

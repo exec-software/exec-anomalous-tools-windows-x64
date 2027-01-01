@@ -2,6 +2,9 @@
 # line and counters in Bash and save the full history on disk.
 start_stream() {
     local tag trailer=
+    if [[ $protocol != NYL1 && $second_stream == 1 ]]; then
+        printf 'ROT13 stream %d started.\n' "$((index + 1))"
+    fi
     printf '%s\n' "$key" >"$input_file"
     : >"$output_file"
     printf -v tag '\\%03o' "$((128 + ${#key}))"
@@ -156,8 +159,8 @@ smoke_stream() (
     boot_stream 'Hello, ' 96M tcg ny_vessel_peer_input_length ny_vessel_peer_input_length <<<$'Ny!\nAB\nC'
 )
 
-# A blank line ends only the stream. A fresh live program can read its
-# own reply from the same host input after its first verified write.
+# A blank line closes one stream. A fresh live or streaming program
+# consumes its own replies only after the first verified write.
 boot_stream_relaunch() {
     boot_pair rot13 "$1" "$2" "$3" "$4" "$5" "$6" "${7:-}" stream
 }
@@ -180,6 +183,25 @@ stream_relaunch_cases() (
     cmp "stdout-$accel-320M-live-2.bin" "stdout-$accel-96M-filter-2.bin"
     printf '%0257d' 0 | tr 0 N | cmp - "stdout-$accel-320M-long-1.bin"
     printf 'Erfrg' | cmp - "stdout-$accel-320M-long-2.bin"
+
+    # Close the first stream at capacity one and start the second with
+    # two full chunks. Independently shrink its next read twice.
+    boot_stream_relaunch 'Hello, ' stream 0123456789ABCDef 96M "$accel" "$accel-96M-dual" \
+        <<<$'Ny!\nAB\nC\n\nZYXWVUTSRQPONMLK\nNy!\nA'
+    printf 'Uryyb, Al!NOP' | cmp - "stdout-$accel-96M-dual-1.bin"
+    printf '0123456789NOPQrsMLKJIHGFEDCBAZYXAl!N' | cmp - "stdout-$accel-96M-dual-2.bin"
+    boot_stream_relaunch AB stream Z 96M "$accel" "$accel-96M-dual-eof" </dev/null
+    printf 'NO' | cmp - "stdout-$accel-96M-dual-eof-1.bin"
+    printf 'M' | cmp - "stdout-$accel-96M-dual-eof-2.bin"
+
+    # Both delivery counters cross 255, with different terminal counts.
+    {
+        for ((i=0; i<256; i++)); do printf 'A\n'; done
+        printf '\n'
+        for ((i=0; i<258; i++)); do printf 'B\n'; done
+    } | boot_stream_relaunch A stream B 320M "$accel" "$accel-320M-dual-long"
+    printf '%0257d' 0 | tr 0 N | cmp - "stdout-$accel-320M-dual-long-1.bin"
+    printf '%0259d' 0 | tr 0 O | cmp - "stdout-$accel-320M-dual-long-2.bin"
 )
 
 smoke_stream_relaunch() (
@@ -192,4 +214,10 @@ smoke_stream_relaunch() (
         if [[ $label == ny_plan_selection_invalid_* ]]; then reason=ny_plan_selection_invalid; fi
         boot_stream_relaunch 'Hello, ' getkey Z 96M tcg "$label" "$reason" <<<$'Ny!\nAB\nC'
     done
+    boot_stream_relaunch 'Hello, ' stream A 96M tcg ny_plan_selection_invalid_stream_id \
+        ny_plan_selection_invalid <<<$'Ny!\nAB\nC'
+    boot_stream_relaunch 'Hello, ' stream 0123456789ABCDef 96M tcg ny_vessel_peer_input_length_second \
+        ny_vessel_peer_input_length <<<$'Ny!\nAB\nC\n\nZYXWVUTSRQPONMLK\nNy!\nA'
+    boot_stream_relaunch AB stream Z 96M tcg ny_vessel_peer_input_not_printable_second \
+        ny_vessel_peer_input_not_printable </dev/null
 )

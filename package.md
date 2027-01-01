@@ -34,8 +34,11 @@ revision in an assembled Anomalous checkout from this unit’s directory.
 Use the [Execute Starter Kit](https://github.com/exec-software/exec/blob/b1544f1ca078d34c90cca51ac9e07c5f2b9795e1/docs/projects.md)
 with `KIT` set to its absolute checkout path. Inspection, checking and
 source packaging work in a standalone clone. The build and test recipes
-use the first two commands above. The optional Wine reference checks all three portable clients. The twelve
-additional smoke tests exercise the published programs as described in the [Windows guide](README.md).
+use the first two commands above. The optional Wine reference checks
+all three portable clients. The twelve additional smoke tests exercise
+the published programs. The final test includes
+[two independent ROT13 streams](README.md#run-two-independent-rot13-streams)
+and replays both input histories against a single guest transcript.
 
 ```sh
 "$KIT/.execute/djinn.an" inspect --project "$PWD"

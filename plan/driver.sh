@@ -275,7 +275,7 @@ start_peer_guest() {
 # retirement. Recovery resumes only after a verified image refusal.
 exchange_peer() {
     local protocol=$1 line streaming=0
-    if [[ $protocol == NYL1 || $protocol == NYT1 ]]; then streaming=1; fi
+    if [[ $protocol == NYL1 || $protocol == NYT1 || $protocol == NYU1 ]]; then streaming=1; fi
     local offer='{"schema":1,"event":"kernel.ny_vessel.select","level":"info","protocol":"NYS1","profiles":2}'
     local selected='{"schema":1,"event":"kernel.ny_vessel.selected","level":"info","profile":"'"$profile"'"}'
     local accepted='{"schema":1,"event":"kernel.ny_vessel.image.accepted","level":"info","transport":"com1","input_bytes":9864,"sha256":"'"$pin"'"}'

@@ -13,7 +13,19 @@ validate_input() {
         getkey) limit=1 ;;
         rot13) limit=32 ;;
         live) limit=16 ;;
-        *) echo 'Expected getkey, rot13 or live.' >&2; exit 2 ;;
+        stream)
+            if [[ ${3:-} != stream-relaunch ]]; then
+                echo 'Use stream only for the second program after stream EOF.' >&2
+                exit 2
+            fi
+            limit=16 ;;
+        *)
+            if [[ ${3:-} == stream-relaunch ]]; then
+                echo 'Expected getkey, rot13, live or stream.' >&2
+            else
+                echo 'Expected getkey, rot13 or live.' >&2
+            fi
+            exit 2 ;;
     esac
     if [[ -z $2 || ${#2} -gt $limit || $2 == *[![:print:]]* ]]; then
         if [[ $limit == 1 ]]; then
@@ -53,7 +65,7 @@ case $mode in
                 else
                     [[ $5 == getkey || $5 == rot13 ]] || exit 2
                 fi
-                validate_input "$6" "$7" ;;
+                validate_input "$6" "$7" "$mode" ;;
         esac
         [[ -d $2 && -f $3 && -f $4 ]] || { echo 'Expected an image directory and both executable files.' >&2; exit 2; }
         bundle=$(realpath -e -- "$2")

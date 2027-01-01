@@ -20,7 +20,7 @@ check_block_retries() (
 verify_pair_visits() (
     local log=blocks-$2.log label=$2 first=$3 second=$5 refusal=${7:-}
     local entry resume first_gate second_gate boundary starts=9 first_read_failed=${8:-0} first_write_failed=${9:-0} first_write_short=${10:-0}
-    local first_stream=${11:-0}
+    local first_stream=${11:-0} second_stream=${12:-0}
     # One planner and its speaking vessel, then (on success) another
     # planner and the complete six-run vessel suite. A refusal can also
     # end the session before the second planner, or just after it exits.
@@ -28,10 +28,12 @@ verify_pair_visits() (
         '') ;;
         ny_plan_selection_invalid|ny_plan_selection_failed|ny_plan_selection_early|\
         ny_plan_frame_invalid|ny_plan_length_invalid|\
-        ny_plan_trailer_invalid|ny_plan_transfer_failed|\
-        ny_vessel_peer_input_not_printable|ny_vessel_peer_input_length|ny_vessel_peer_input_failed|\
-        ny_vessel_peer_input_early)
+        ny_plan_trailer_invalid|ny_plan_transfer_failed|ny_vessel_peer_input_early)
             starts=2 ;;
+        ny_vessel_peer_input_not_printable|ny_vessel_peer_input_length|ny_vessel_peer_input_failed)
+            # A bad second-stream reply still retires the second pair.
+            # Neither refusal can reach the five remaining native runs.
+            if (( second_stream )); then starts=4; else starts=2; fi ;;
         ny_plan_declined|ny_plan_policy_mismatch|ny_plan_digest_mismatch) starts=3 ;;
         *) echo "Unexpected pair refusal: $refusal" >&2; exit 1 ;;
     esac
@@ -75,5 +77,7 @@ verify_pair_visits() (
     visit_label=$label-2
     trace=execution-$label-2.log
     tail -n "+$((boundary + 1))" -- "$log" >"$second/$trace"
-    (cd "$second" && verify_planned_visits "$refusal" "$6") | tee -a visits.txt
+    # A late refusal follows the committed writes and the peer's normal EOF.
+    if (( starts == 4 )); then refusal=; fi
+    (cd "$second" && verify_planned_visits "$refusal" "$6" 0 0 0 "$second_stream") | tee -a visits.txt
 )
