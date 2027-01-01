@@ -2,7 +2,7 @@ nildata 1
 object
   schema is "djinn.project.v1"
   name is "anomalous-tools-windows-x64"
-  version is "v1-rc.1"
+  version is "v1-rc.14"
   build is an object
     driver is "project-unit"
     licenseFile is "license"
@@ -19,6 +19,9 @@ object
       item is "package.md"
       item is "plan"
       item is "proof.sh"
+      item is "rot13.S"
+      item is "rot13.sh"
+      item is "selectable.sh"
       item is "vessel.sh"
     end array
     command is an array

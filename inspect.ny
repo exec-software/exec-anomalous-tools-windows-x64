@@ -16,6 +16,7 @@ struct pe_layout
     entry: i64
     handles: i64
     writes: i64
+    iat: i64
 end struct
 
 # Each caller proves its containing extent before reading any fields.
@@ -41,6 +42,18 @@ fn ascii_z(data: array<u8>, at: i64, expected: text) -> bool
     return data[at + i] == (0 as u8)
 end fn
 
+fn import_names(table_size: i64) -> array<text>
+    if table_size == 40 then
+        return ["CloseHandle", "GetLastError", "GetStdHandle", "WriteFile"]
+    end if
+    return ["GetStdHandle", "WriteFile"]
+end fn
+
+# A two-byte hint and a NUL-terminated name, rounded to an even size.
+fn name_size(name: text) -> i64
+    return ((name.len() + 4) / 2) * 2
+end fn
+
 fn inspect_imports(data: array<u8>, dirs: i64, size: i64, entry: i64) -> Result<pe_layout, text>
     # Only the import directory (1) and import address table (12) exist.
     let mut index: i64 = 0
@@ -52,21 +65,30 @@ fn inspect_imports(data: array<u8>, dirs: i64, size: i64, entry: i64) -> Result<
     end while
     let imports = dword(data, dirs + 8)
     let iat = dword(data, dirs + 96)
-    if dword(data, dirs + 12) != 40 or dword(data, dirs + 100) != 24 then
+    let table_size = dword(data, dirs + 100)
+    if dword(data, dirs + 12) != 40 or (table_size != 24 and table_size != 40) then
         return Result.Error("directory_size")
     end if
 
     # LLD places one descriptor and a zero descriptor before the aligned
-    # lookup table, IAT, two hint/name records, then the DLL string. Derive
+    # lookup table, IAT, hint/name records, then the DLL string. Derive
     # each expected RVA here so no untrusted pointer can alias another field.
     let lookup = ((imports + 40 + 7) / 8) * 8
-    let first = lookup + 24 + 24
-    let second = first + 16
-    let dll = second + 12
+    let names = import_names(table_size)
+    let first = lookup + 2 * table_size
+    let mut dll = first
+    index = 0
+    while index < names.len()
+        dll = dll + name_size(names[index])
+        index = index + 1
+    end while
     if imports <= text_rva + entry or dll + 13 > text_rva + size then
         return Result.Error("import_extent")
     end if
-    if iat != lookup + 24 then return Result.Error("iat_rva") end if
+    if iat != lookup + table_size then return Result.Error("iat_rva") end if
+    if table_size == 40 and (size != 504 or entry != 0 or imports != text_rva + 283) then
+        return Result.Error("closure_layout")
+    end if
 
     let delta = block - text_rva
     let desc = delta + imports
@@ -78,22 +100,29 @@ fn inspect_imports(data: array<u8>, dirs: i64, size: i64, entry: i64) -> Result<
         return Result.Error("extra_dll")
     end if
     # Comparing all 64 bits also excludes ordinals, bound imports and
-    # reserved high bits. Each table must have exactly two named entries.
-    let mut table = delta + lookup
-    while table <= delta + iat
-        if qword(data, table) != first or qword(data, table + 8) != second or qword(data, table + 16) != 0 then
+    # reserved high bits. Both tables must match the same ordered names.
+    let mut record = first
+    index = 0
+    while index < names.len()
+        let slot = delta + index * 8
+        if qword(data, lookup + slot) != record or qword(data, iat + slot) != record then
             return Result.Error("import_thunks")
         end if
-        table = table + 24
+        if word(data, delta + record) != 0 or not ascii_z(data, delta + record + 2, names[index]) then
+            return Result.Error("import_name")
+        end if
+        record = record + name_size(names[index])
+        index = index + 1
     end while
-    if not ascii_z(data, delta + dll, "KERNEL32.dll") then return Result.Error("dll_name") end if
-    if word(data, delta + first) != 0 or word(data, delta + second) != 0 or
-        not ascii_z(data, delta + first + 2, "GetStdHandle") or
-        not ascii_z(data, delta + second + 2, "WriteFile") then
-        return Result.Error("import_name")
+    let terminator = delta + table_size - 8
+    if qword(data, lookup + terminator) != 0 or qword(data, iat + terminator) != 0 then
+        return Result.Error("import_thunks")
     end if
+    if not ascii_z(data, delta + dll, "KERNEL32.dll") then return Result.Error("dll_name") end if
+    # GetStdHandle and WriteFile are the final two imports in both profiles.
+    let handles = iat - text_rva + table_size - 24
     return Result.Ok(pe_layout {
-        raw: block, size: size, entry: entry, handles: iat - text_rva, writes: iat - text_rva + 8
+        raw: block, size: size, entry: entry, handles: handles, writes: handles + 8, iat: iat - text_rva
     })
 end fn
 
@@ -160,9 +189,8 @@ fn self_test(data: array<u8>, layout: pe_layout)
     let section = opt + 240
     let desc = block + dword(data, opt + 120) - text_rva
     let lookup = block + dword(data, desc) - text_rva
-    let iat = block + layout.handles
-    let first = block + qword(data, lookup) - text_rva
-    let second = block + qword(data, lookup + 8) - text_rva
+    let iat = block + layout.iat
+    let table_size = dword(data, opt + 212)
     let dll = block + dword(data, desc + 12) - text_rva
     changed(data, 0, 1, "dos_magic")
     changed(data, 63, 128, "pe_header")
@@ -185,6 +213,7 @@ fn self_test(data: array<u8>, layout: pe_layout)
     changed(data, opt + 17, 16, "entry_rva")
     changed(data, opt + 112 + 9 * 8, 1, "unsupported_directory")
     changed(data, opt + 124, 1, "directory_size")
+    changed(data, opt + 212, 8, "directory_size")
     changed(data, opt + 123, 128, "import_extent")
     changed(data, opt + 208, 8, "iat_rva")
     # Keep the DLL name in the raw block, but move its terminating NUL
@@ -197,12 +226,29 @@ fn self_test(data: array<u8>, layout: pe_layout)
     changed(data, desc + 12, 1, "import_descriptor")
     changed(data, desc + 16, 8, "import_descriptor")
     changed(data, desc + 39, 1, "extra_dll")
-    changed(data, lookup + 7, 128, "import_thunks")
-    changed(data, lookup + 16, 1, "import_thunks")
-    changed(data, iat + 8, 1, "import_thunks")
-    changed(data, iat + 16, 1, "import_thunks")
-    changed(data, first + 2, 1, "import_name")
-    changed(data, second + 11, 1, "import_name")
+    if table_size == 40 then
+        changed(data, section + 8, 1, "closure_layout")
+        changed(data, opt + 16, 1, "closure_layout")
+        changed(data, opt + 120, 1, "closure_layout")
+    end if
+    let names = import_names(table_size)
+    let mut index: i64 = 0
+    while index < names.len()
+        let slot = index * 8
+        let record = block + qword(data, lookup + slot) - text_rva
+        changed(data, lookup + slot, 1, "import_thunks")
+        changed(data, lookup + slot + 7, 128, "import_thunks")
+        changed(data, iat + slot, 1, "import_thunks")
+        changed(data, iat + slot + 7, 128, "import_thunks")
+        changed(data, record + 1, 1, "import_name")
+        changed(data, record + 2, 1, "import_name")
+        changed(data, record + 2 + names[index].len(), 1, "import_name")
+        index = index + 1
+    end while
+    changed(data, lookup + table_size - 8, 1, "import_thunks")
+    changed(data, lookup + table_size - 1, 1, "import_thunks")
+    changed(data, iat + table_size - 8, 1, "import_thunks")
+    changed(data, iat + table_size - 1, 1, "import_thunks")
     changed(data, dll, 1, "dll_name")
     changed(data, dll + 12, 1, "dll_name")
     if rejection(data) != "accepted" then panic("windows_x64: fixture changed") end if
@@ -218,9 +264,14 @@ fn run(data: array<u8>, run_tests: bool) -> i32
             if run_tests then
                 self_test(data, layout)
             else
-                println(Convert.i64_to_text(layout.raw) + " " + Convert.i64_to_text(layout.size) + " " +
+                let mut line = Convert.i64_to_text(layout.raw) + " " + Convert.i64_to_text(layout.size) + " " +
                     Convert.i64_to_text(layout.entry) + " " + Convert.i64_to_text(layout.handles) + " " +
-                    Convert.i64_to_text(layout.writes))
+                    Convert.i64_to_text(layout.writes)
+                if layout.iat != layout.handles then
+                    # Append the CloseHandle and GetLastError slots.
+                    line = line + " " + Convert.i64_to_text(layout.iat) + " " + Convert.i64_to_text(layout.iat + 8)
+                end if
+                println(line)
             end if
             return 0
     end match

@@ -5,12 +5,42 @@ __declspec(dllimport) handle GetStdHandle(dword selector);
 __declspec(dllimport) int WriteFile(handle file, const void *data, dword length,
                                     dword *written, void *overlapped);
 
+__declspec(dllimport) int CloseHandle(handle file);
+__declspec(dllimport) dword GetLastError(void);
+
 _Static_assert(sizeof(dword) == 4 && sizeof(handle) == 8, "Windows LLP64 required");
 
 dword windows_entry(void) {
     static const char message[] = "ny saw the rite succeed";
     const dword size = sizeof(message) - 1;
     dword count = 0xffffffff;
+#ifdef windows_handles
+    // Two independent handles to the same guest console. Reverse their
+    // roles in the second build so both must survive the other's close.
+#ifdef windows_close_stderr
+    const dword first = (dword)-12, second = (dword)-11;
+#else
+    const dword first = (dword)-11, second = (dword)-12;
+#endif
+    const dword invalid_handle = 6;
+    handle closed = GetStdHandle(first);
+    handle output = GetStdHandle(second);
+    if (!CloseHandle(closed))
+        return 0;
+    if (GetStdHandle(first) != closed)
+        return 0;
+    if (WriteFile(closed, message, size, &count, 0) || count || GetLastError() != invalid_handle)
+        return 0;
+    if (CloseHandle(closed) || GetLastError() != invalid_handle)
+        return 0;
+    if (!WriteFile(output, message, size, &count, 0) || count != size)
+        return 0;
+    if (!CloseHandle(output))
+        return 0;
+    if (WriteFile(output, message, size, &count, 0) || count)
+        return 0;
+    return size;
+#else
     handle output = GetStdHandle((dword)-11);
     if (!output || output == (handle)-1)
         return 1;
@@ -36,4 +66,5 @@ dword windows_entry(void) {
     if (!WriteFile(output, message, size, &count, 0) || count != size)
         return 3;
     return count;
+#endif
 }
